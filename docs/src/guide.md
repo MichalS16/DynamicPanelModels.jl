@@ -50,7 +50,7 @@ instruments. A regressor that is in none of `exog`, `predetermined` and `endogen
 is identified only through lags of `y`, and `fit` warns: in a simulation with 200 individuals
 its estimate was five times as dispersed.
 Setting `time_effects=true` adds period dummies to absorb common time shocks,
-and `transform=:fod` switches `DifferenceGMM` from first differences to
+and `transform=:fod` switches `DifferenceGMM` or `SystemGMM` from first differences to
 forward orthogonal deviations, which handles unbalanced panels better.
 
 ## Regressors that are not strictly exogenous
@@ -99,11 +99,15 @@ at least `collapse=true`, which raised the coverage of System GMM to 90-94% in s
 ## Conventions
 
 The defaults follow `xtabond2`: System GMM uses every complete level row and the `h(3)`
-first-step weight, Difference GMM under `transform=:fod` uses `(Z'Z)^-1`, and serial
+first-step weight, Difference GMM under `transform=:fod` uses `(Z'Z)^-1`, System GMM under `:fod`
+uses `h(3)` built from each individual's observed periods. `xtabond2` builds it once for a
+balanced panel, so on unbalanced panels its one-step estimates differ (both are
+consistent); `xtdpdgmm` uses the same weight as this package. Serial
 correlation is always tested on first-differenced residuals. `min_lag`/`max_lag` are
 numbered as in first differences under both transforms. In System GMM `min_lag = a` also moves
 the level equation's instruments back, to the difference dated `t - a + 1`. Each `exog` variable is one
-instrument column.
+instrument column. To use the period dummies as instruments of the level equation only, as in
+`xtabond2`'s `iv(yr*, eq(level))`, pass `time_effects=true, time_instruments=:level`.
 
 ## Weak instruments and persistent series
 
@@ -148,9 +152,23 @@ follows `xtabond2`; expect other results from Stata's `xtdpdsys` or R's `plm`. S
 software and its settings when you report estimates.
 
 What has been checked: Difference GMM reproduces model a1 of Table 4 in Arellano and
-Bond (1991) as printed in Stata's `xtabond` manual. System GMM agrees with `pydynpd`, and
-its Monte Carlo mean and dispersion are close to Table 2a of Blundell and Bond (1998).
-It has not been compared with Stata directly.
+Bond (1991) as printed in Stata's `xtabond` manual. The one-step robust Difference and System
+GMM output of `xtabond2` in Roodman (2009) is reproduced: coefficients and standard errors to
+about six decimals, Hansen's J and the AR tests to the two printed ones. The two-step estimator
+matches a System GMM output of Stata's `xtdpd` (Kripfganz, 2019) with its first-step weight and
+instruments. With collapsed instruments, forward orthogonal deviations, two-step Difference and
+System GMM and the incremental Hansen tests agree with the `xtdpdgmm` output in the same slides,
+as do Hansen's J and the incremental tests of a System GMM in orthogonal deviations on the
+unbalanced panel.
+The estimator's Monte Carlo mean and dispersion are close to Table 2a of Blundell
+and Bond (1998).
+
+After two-step estimation `ar_test` follows `xtabond2` and R's `plm::mtest`; `xtdpdgmm` uses
+another finite-sample variance (AR(1) of -3.33 against -3.23 in that System GMM example).
+
+Two conventions differ from `xtabond2`. Its option `small` scales the standard errors up a
+little (1-2% in that output), which this package does not do. Its Sargan statistic divides the
+residual sum of squares by ``n``, here by ``n - k`` as in Arellano and Bond (1991).
 
 ## Methodology
 

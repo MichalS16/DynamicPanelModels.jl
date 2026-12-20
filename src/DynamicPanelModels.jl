@@ -27,7 +27,10 @@ using Statistics
 using Distributions
 using StatsAPI: StatsAPI, RegressionModel
 using StatsModels:
-    StatsModels, @formula, FormulaTerm, Term, FunctionTerm, ConstantTerm, InterceptTerm
+    StatsModels, @formula, FormulaTerm, Term, FunctionTerm, ConstantTerm, InterceptTerm, lag
+# Our own functions of these names would clash in user code that also loads GLM or Distributions.
+@static isdefined(StatsModels, :formula) && import StatsModels: formula
+@static isdefined(Distributions, :estimate) && import Distributions: estimate
 using Tables
 using Printf
 using RecipesBase
@@ -62,6 +65,31 @@ export fit, estimate
 export ngroups, ninstruments, is_robust, is_windmeijer
 export get_diff_data, parse_formula, build_instruments
 
-# Formula DSL (re-exported from StatsModels) + the `lag` term for dynamic panels
+# Formula DSL (re-exported from StatsModels)
 export @formula, lag
+
+# Run the usual calls once while the package is precompiled, so that the first estimate in a
+# session does not wait for the compiler. Older Julia does not store the compiled code.
+if VERSION >= v"1.9" && ccall(:jl_generating_output, Cint, ()) == 1
+    Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
+        i, id, t = 1:180, repeat(1:30; inner=6), repeat(1:6, 30)
+        df = DataFrame(; id=id, t=t, y=cumsum(sin.(i .^ 2)), x=cos.(i .^ 2))
+        for M in (DifferenceGMM, SystemGMM), steps in 1:2
+            m = fit(
+                M(; steps=steps),
+                df;
+                formula="y ~ lag(y) + x",
+                id_col=:id,
+                time_col=:t,
+                exog=["x"],
+                collapse=true,
+                time_effects=true,
+            )
+            show(devnull, MIME("text/plain"), m)
+            sargan_test(m), ar_test(m, 1), confint(m)
+            robust_confint(m, "L.y"; grid=0:0.5:1)
+        end
+    end
+end
+
 end

@@ -29,6 +29,10 @@ jobs:
         arch:
           - x64
         include:
+          # Current long-term support release (what most users run).
+          - version: 'lts'
+            os: ubuntu-24.04
+            arch: x64
           # Next Julia prerelease: informative only, must not block merges.
           - version: 'pre'
             os: ubuntu-24.04

@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] — 2026-12-22
+
+### Changed
+
+- `diff_hansen_test` computes both J statistics with the moment covariance of the larger model, as
+  `xtabond2` does, instead of subtracting two separately estimated ones. It cannot come out
+  negative any more, unless that covariance is singular (then a warning is given, and a negative
+  value is reported as `NaN` instead of `0` with p-value `1`), and equals the four
+  statistics printed in Roodman (2009). **These statistics change.**
+- The first estimate in a session no longer waits about 6 s for the compiler (now about 0.5 s;
+  Julia 1.9 or newer). Installing the package takes some 7 s longer.
+
+### Added
+
+- `SystemGMM` works with `transform=:fod` (forward orthogonal deviations). Its first-step weight
+  is that of `xtdpdgmm`; Hansen's J and the incremental tests match a published `xtdpdgmm`
+  output. On unbalanced panels `xtabond2` uses another first-step weight.
+- Tests against the Difference and System GMM output of Stata's `xtabond2` in Roodman (2009), and against a two-step System
+  GMM output of `xtdpd` in Kripfganz (2019).
+- `time_instruments=:level`: period dummies instrument only the level equation of System GMM.
+- A warning before estimation with more than 5000 instruments (long panels without
+  `collapse=true` or `max_lag`), which can take hours.
+
+### Fixed
+
+- Formulas accept column names with any letters, such as `výnos` or `β1`; they used to fail
+  with "Cannot parse formula term".
+- `@formula(y ~ lag(y) + x)` and `formula(model)` failed as undefined after `using GLM` or
+  `using StatsModels`. `lag` and `formula` are now those of StatsModels, so `lag(v)` outside a
+  formula shifts a vector (ignoring the panel structure) instead of raising an error.
+- `estimate` no longer clashes with the function of that name in Distributions.
+- Naming a regressor twice in `exog` no longer skips the weak-instrument check.
+- `wald_test` and `robust_test` with no restriction (`R` empty or zero) say so.
+
 ## [0.5.0] — 2026-12-20
 
 ### Changed
@@ -330,7 +364,8 @@ recorded in the relevant docstrings (`_one_step_variance`, `ar_test`,
   docs, `.JuliaFormatter.toml`, `CHANGELOG.md`, `CONTRIBUTING.md`, and integration
   tests against a simulated panel with known parameters.
 
-[Unreleased]: https://github.com/MichalS16/DynamicPanelModels.jl/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/MichalS16/DynamicPanelModels.jl/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/MichalS16/DynamicPanelModels.jl/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/MichalS16/DynamicPanelModels.jl/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/MichalS16/DynamicPanelModels.jl/compare/v0.3.3...v0.4.0
 [0.3.3]: https://github.com/MichalS16/DynamicPanelModels.jl/compare/v0.3.2...v0.3.3

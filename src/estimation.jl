@@ -91,6 +91,7 @@ function estimate(
     Z = build_instruments(
         model, diff_data; collapse=collapse, max_lags=max_lags, min_lag=min_lag, max_lag=max_lag
     )
+    _warn_many_instruments(size(Z, 2))
     # Drop linearly dependent instrument columns (as xtabond2 does automatically);
     # collinear instruments add nothing and destabilize the weighting matrix.
     if drop_collinear
@@ -119,6 +120,14 @@ function estimate(
     model isa SystemGMM && !collapse && _warn_persistent(result, diff_data)
     model isa DifferenceGMM && _check_first_stage!(result, diff_data)
     return result
+end
+
+# Said before the dense q×q work, which can take hours.
+function _warn_many_instruments(q)
+    q > 5000 &&
+        @warn "$q instruments: estimation will be very slow and biased towards OLS. Use `collapse=true` or `max_lag`." maxlog =
+            1
+    return nothing
 end
 
 # Columns of `X` that are lags of the dependent variable.
@@ -210,8 +219,8 @@ one-step weight `inv(A)` (`A = sum_i Z_i'HZ_i`) is left arbitrarily scaled
 covariance is `Ω1 = σ_v̂² * A`, not `A` itself. Since `Var(Δv_it) = 2σ_v²`
 under the maintained iid-in-levels assumption, `σ_v̂²` carries an extra
 factor of 2 relative to the plain residual variance (Arellano & Bond, 1991,
-p.280). `SystemGMM` does the same using its differenced rows only;
-`AndersonHsiao` and `:fod` use the plain residual variance.
+p.280). `SystemGMM` does the same using its transformed rows only;
+`AndersonHsiao` and `:fod` use the plain residual variance (no factor of 2).
 """
 _one_step_variance(::DifferenceGMM, res1, n_obs, n_reg) = _per_dof(res1, n_obs - n_reg) / 2
 _one_step_variance(::AbstractDynamicPanelModel, res1, n_obs, n_reg) = _per_dof(res1, n_obs - n_reg)
@@ -222,13 +231,13 @@ _per_dof(e, dof) = dof > 0 ? dot(e, e) / dof : NaN
 _is_fod(diff_data) = get(diff_data, :transform, :fd) == :fod
 
 function _sigma2(model_type, diff_data, res1, n_obs, n_reg)
-    _is_fod(diff_data) && return _per_dof(res1, n_obs - n_reg)
     if model_type isa SystemGMM
         # σ² of ε comes from the differenced rows only: level residuals also contain
         # the individual effect. The constant is not a parameter of those rows.
         r = res1[[!row.is_level for row in diff_data.panel_info]]
-        return _per_dof(r, length(r) - (n_reg - 1)) / 2
+        return _per_dof(r, length(r) - (n_reg - 1)) / (_is_fod(diff_data) ? 1 : 2)
     end
+    _is_fod(diff_data) && return _per_dof(res1, n_obs - n_reg)
     return _one_step_variance(model_type, res1, n_obs, n_reg)
 end
 
@@ -441,6 +450,7 @@ function _solve_gmm(y, X, Z, diff_data, coef_names, steps, robust, windmeijer, m
         :method => "$(steps)-step $(typeof(model_type))",
         :formula => get(diff_data, :formula, "N/A"),
         :panel_info => diff_data.panel_info,
+        :first_step_residuals => Vector(res1),
         :valid_times => get(diff_data, :valid_times, nothing),
         :ar_tests => Dict{Int,DynamicPanelTest}(),
     )
@@ -671,6 +681,8 @@ function _periods(diff_data)
 end
 
 function initial_weight_matrix(::SystemGMM, Z, diff_data)
+    _is_fod(diff_data) &&
+        return _sym_inv(_fod_weight_matrix(Z, diff_data.panel_info, _periods(diff_data)))
     return _sym_inv(_h_weight_matrix(Z, diff_data.panel_info, _periods(diff_data)))
 end
 
@@ -680,6 +692,34 @@ function initial_weight_matrix(::DifferenceGMM, Z, diff_data)
     # Not divided by N or scaled by σ²: that is applied where it matters, in `_solve_gmm`
     # (see `_one_step_variance`).
     return _sym_inv(_h_weight_matrix(Z, diff_data.panel_info, _periods(diff_data)))
+end
+
+# Z'HZ for System GMM in forward orthogonal deviations. With iid ε the rows of one individual are
+# `D ε`: a level row picks its own ε, a transformed row is the scaled deviation from the mean of
+# the later level rows (every complete row has one), so H = DD' (`xtabond2`, `h(3)`). The
+# transformed rows of an individual are orthonormal, so only the cross block K of H differs from
+# the identity: Z'HZ = Z'Z + Z'KZ + (Z'KZ)'.
+function _fod_weight_matrix(Z, panel_info, period_of)
+    period = [period_of[r.time] for r in panel_info]
+    rows, cols, vals = Int[], Int[], Float64[]
+    for range in _cluster_ranges(panel_info)
+        levels = [i for i in range if panel_info[i].is_level]
+        level_period = period[levels]  # increasing
+        for i in range
+            panel_info[i].is_level && continue
+            later = length(level_period) - searchsortedlast(level_period, period[i])
+            c = sqrt(later / (later + 1))
+            for (l, p) in zip(levels, level_period)
+                p < period[i] && continue
+                push!(rows, i)
+                push!(cols, l)
+                push!(vals, p == period[i] ? c : -c / later)
+            end
+        end
+    end
+    K = sparse(rows, cols, vals, length(panel_info), length(panel_info))
+    C = Z' * (K * Z)
+    return Matrix(Z' * Z + C + C')
 end
 
 # Z'HZ, where H is the covariance (up to σ²) of the stacked differenced and level rows of one

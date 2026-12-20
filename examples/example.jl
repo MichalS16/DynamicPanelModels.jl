@@ -56,7 +56,7 @@ model = fit(
 display(model)
 
 ## Diagnostics. Table 4, column (a2): n_{t-1}=0.629, n_{t-2}=-0.065,
-## w_t=-0.526, k_t=0.278, ys_t=0.592, Sargan chi2(25)=31.4. The package
+## w_t=-0.526, k_t=0.278, ys_t=0.592, chi2(25)=31.4 (Hansen J here). The package
 ## reproduces these to the published precision (0.6287, -0.0652, -0.5258,
 ## 0.2784, 0.5919, J=31.38 below), and the AR(1)/AR(2) statistics match R's
 ## `plm::mtest` to three decimals. AR(1) is expected to be significant after
@@ -68,7 +68,7 @@ diagnose(model)
 ## Visualization
 plot(model)
 plot(model, :qq; title="Checking Normality: Q-Q Plot", markercolor=:orange, markersize=6)
-plot(model, :residuals; title="Residuals Over Time", markercolor=:red, markeralpha=0.3)
+plot(model, :residuals; title="Residuals by Observation", markercolor=:red, markeralpha=0.3)
 plot(
     model,
     :histogram;

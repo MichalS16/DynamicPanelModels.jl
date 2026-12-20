@@ -14,7 +14,8 @@ function reference_fit(Y, X, o)
     regressors = Function[(i, t) -> t > l ? Y[i, t - l] : NaN for l in o.y_lags]
     push!(regressors, (i, t) -> X[i, t])
     n_main = length(regressors)
-    system = o.kind == :system
+    system = o.kind in (:system, :sysfod)
+    fod = o.kind in (:fod, :sysfod)
     system && push!(regressors, (i, t) -> 1.0)
     o.time_effects && append!(regressors, [(i, t) -> Float64(t == p) for p in T:-1:1])
 
@@ -35,9 +36,9 @@ function reference_fit(Y, X, o)
         for t in 2:T
             complete[t] && complete[t - 1] || continue
             push!(fd, (Y[i, t] - Y[i, t - 1], R[t, :] - R[t - 1, :], i, t))
-            o.kind == :fod || add!(unit(t) - unit(t - 1), t, false)
+            fod || add!(unit(t) - unit(t - 1), t, false)
         end
-        for t in 1:(o.kind == :fod ? T - 1 : 0)
+        for t in 1:(fod ? T - 1 : 0)
             later = [s for s in (t + 1):T if complete[s]]
             complete[t] && !isempty(later) || continue
             n = length(later)
@@ -68,7 +69,7 @@ function reference_fit(Y, X, o)
             s >= 2 && set!((name, :level, o.collapse || t), row, V[i, s] - V[i, s - 1])
         else
             for a in first_lag:min(o.max_lag, T)
-                s = t - a + closer + (o.kind == :fod)
+                s = t - a + closer + fod
                 s >= 1 && set!((name, a, o.collapse || t), row, V[i, s])
             end
         end
@@ -98,7 +99,7 @@ function reference_fit(Y, X, o)
     B1, B2 = inv(S' * W1 * S), inv(S' * W2 * S)
     V1 = B1 * S' * W1 * Ω(b1) * W1 * S * B1
     e1 = (y - Xt * b1)[.!last.(info)]
-    σ2 = sum(abs2, e1) / ((length(e1) - (k - system)) * (o.kind == :fod ? 1 : 2))
+    σ2 = sum(abs2, e1) / ((length(e1) - (k - system)) * (fod ? 1 : 2))
     J = dot(s - S * b2, W2 * (s - S * b2))
     if o.steps == 1
         b, W, B, V = b1, W1, B1, o.robust ? V1 : σ2 * B1
@@ -170,11 +171,11 @@ end
 @testset "an independent implementation gives the same numbers" begin
     compared = 0
     Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
-        for seed in 1:150
+        for seed in 1:200
             rng = MersenneTwister(seed)
             Y, X, df = random_panel(rng)
             o = (
-                kind=rand(rng, (:fd, :fod, :system)),
+                kind=rand(rng, (:fd, :fod, :system, :sysfod)),
                 y_lags=rand(rng, (1:1, 1:1, 1:2)),
                 role=rand(rng, (:none, :exog, :predetermined, :endogenous)),
                 time_effects=rand(rng) < 0.4,
@@ -186,14 +187,14 @@ end
             )
             expected = reference_fit(Y, X, o)
             expected === nothing && continue
-            M = o.kind == :system ? SystemGMM : DifferenceGMM
+            M = o.kind in (:system, :sysfod) ? SystemGMM : DifferenceGMM
             m = fit(
                 M(; robust=o.robust, steps=o.steps),
                 df;
                 formula="y ~ lag(y, $(first(o.y_lags)):$(last(o.y_lags))) + x",
                 id_col=:id,
                 time_col=:t,
-                transform=o.kind == :fod ? :fod : :fd,
+                transform=o.kind in (:fod, :sysfod) ? :fod : :fd,
                 time_effects=o.time_effects,
                 collapse=o.collapse,
                 min_lag=o.min_lag,

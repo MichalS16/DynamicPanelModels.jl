@@ -263,7 +263,6 @@ end
 
     full = two_step(DifferenceGMM, df)
     fewer = two_step(DifferenceGMM, df; max_lag=4)
-    @test diff_hansen_test(fewer, full).stat ≈ 59.5161 - 46.1766 atol = 1e-3
     @test wald_test(full, [0 1 0; 0 0 1], [0, 0]).stat ≈ 49.6487 atol = 1e-3
 
     ah = fit(
@@ -1036,4 +1035,132 @@ end
         recipes = RecipesBase.apply_recipe(Dict{Symbol,Any}(), m, Val(pt))
         @test length(first(recipes).args[end]) == n_diff
     end
+end
+
+@testset "non-ASCII column names in formulas" begin
+    d = ar1_panel(0.5; N=50)
+    d.x = randn(MersenneTwister(1), nrow(d))
+    e = DataFrame(; id=d.id, t=d.t, výnos=d.y, β1=d.x)
+    f(data, formula, x) = fit(DifferenceGMM(), data; formula, id_col=:id, time_col=:t, exog=[x])
+    a = f(d, "y ~ lag(y) + x", "x")
+    b = f(e, "výnos ~ lag(výnos) + β1", "β1")
+    @test coef(b) == coef(a)
+    @test coefnames(b) == ["L.výnos", "β1"]
+    @test coef(f(e, "výnos ~ lag(výnos) + abs(β1)", "abs(β1)")) ==
+        coef(f(d, "y ~ lag(y) + abs(x)", "abs(x)"))
+end
+
+@testset "warning before a huge instrument matrix" begin
+    @test_logs DynamicPanelModels._warn_many_instruments(5000)
+    @test_logs (:warn, r"will be very slow") DynamicPanelModels._warn_many_instruments(5001)
+end
+
+@testset "exported names do not clash with those of other packages" begin
+    # `using GLM` (which exports all of StatsModels) used to break `lag` and `formula`
+    for name in (:StatsModels, :StatsAPI, :StatsBase, :Distributions, :DataFrames)
+        other = getfield(DynamicPanelModels, name)
+        for x in intersect(names(DynamicPanelModels), names(other))
+            @test getfield(DynamicPanelModels, x) === getfield(other, x)
+        end
+    end
+end
+
+@testset "a repeated exog name and empty restrictions" begin
+    d = ar1_panel(0.5)
+    d.x = randn(MersenneTwister(1), nrow(d))
+    f(exog) = fit(DifferenceGMM(), d; formula="y ~ lag(y) + x", id_col=:id, time_col=:t, exog)
+    a, b = f(["x"]), f(["x", "x"])
+    @test coef(a) == coef(b)
+    # the repeated name used to switch the weak-instrument check off
+    @test b.metadata[:first_stage_F] == a.metadata[:first_stage_F]
+    for test in (wald_test, robust_test), n in (0, 1)
+        @test_throws ArgumentError test(a, zeros(n, 2), zeros(n))
+    end
+end
+
+@testset "time_instruments=:level" begin
+    d = ar1_panel(0.5; N=50)
+    f(M; kw...) = fit(M(), d; formula="y ~ lag(y)", id_col=:id, time_col=:t, kw...)
+    m = f(SystemGMM; time_effects=true, time_instruments=:level)
+    level = [r.is_level for r in m.metadata[:panel_info]]
+    dummies = findall(startswith("t="), m.coef_names)
+    n = length(dummies) + 1  # the dummies and the constant are the last instrument columns
+    @test all(iszero, m.Z[.!level, (end - n + 1):end])
+    both = f(SystemGMM; time_effects=true)
+    @test !all(iszero, both.Z[.!level, (end - n + 1):end])
+    @test coef(m) != coef(both)
+    @test_throws ArgumentError f(SystemGMM; time_instruments=:level)
+    @test_throws ArgumentError f(DifferenceGMM; time_effects=true, time_instruments=:level)
+    @test_throws ArgumentError f(SystemGMM; time_effects=true, time_instruments=:diff)
+end
+
+@testset "diff_hansen_test: C is the drop of one objective, never negative" begin
+    d = ar1_panel(0.5; N=60)
+    f(M; kw...) = fit(M, d; formula="y ~ lag(y)", id_col=:id, time_col=:t, kw...)
+    for M in (DifferenceGMM, SystemGMM), (steps, robust) in ((1, true), (2, true), (1, false))
+        full, fewer = f(M(; steps, robust)), f(M(; steps, robust); max_lag=2)
+        @test 0 < diff_hansen_test(fewer, full).stat <= full.j_stat
+    end
+    # 14 groups, 15 instruments: a covariance taken back from the inverted weight is rounding noise
+    d = d[d.id .<= 14, :]
+    one, two = map((1, 2)) do steps
+        full = f(SystemGMM(; steps))
+        @test full.n_instruments > full.n_groups
+        diff_hansen_test(f(SystemGMM(; steps); max_lag=2), full).stat
+    end
+    @test one ≈ two rtol = 1e-6  # both report the same Hansen J
+    @test one > 0
+end
+
+# On a balanced panel with every lag, the moments in orthogonal deviations are a nonsingular
+# transformation of those in differences (Arellano and Bover, 1995), in System GMM too.
+@testset "System GMM: :fod equals :fd on a balanced panel" begin
+    d = ar1_panel(0.5; N=80)
+    for steps in (1, 2), robust in (true, false)
+        a, b = map((:fd, :fod)) do transform
+            fit(
+                SystemGMM(; steps, robust),
+                d;
+                formula="y ~ lag(y)",
+                id_col=:id,
+                time_col=:t,
+                transform,
+            )
+        end
+        @test ninstruments(a) == ninstruments(b)
+        @test coef(b) ≈ coef(a) rtol = 1e-8
+        # the classical one-step formula estimates σ² differently under the two transforms
+        if steps == 2 || robust
+            @test stderror(b) ≈ stderror(a) rtol = 1e-8
+        else
+            @test stderror(b) ≈ stderror(a) rtol = 0.05
+        end
+        @test sargan_test(b).stat ≈ sargan_test(a).stat rtol = 1e-7
+    end
+end
+
+@testset "diff_hansen_test with a singular moment covariance" begin
+    negative = 0
+    for seed in 1:30
+        rng = MersenneTwister(seed)
+        id, t, y = repeat(1:12; inner=7), repeat(1:7, 12), Float64[]
+        for _ in 1:12
+            e = randn(rng)
+            v = 2e + randn(rng)
+            for _ in 1:7
+                v = 0.5v + e + randn(rng)
+                push!(y, v)
+            end
+        end
+        d = DataFrame(; id, t, y)
+        f(; kw...) = fit(SystemGMM(), d; formula="y ~ lag(y)", id_col=:id, time_col=:t, kw...)
+        full, fewer = Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
+            f(), f(; max_lag=2)
+        end
+        C = @test_logs (:warn, r"singular") diff_hansen_test(fewer, full)
+        # never "C = 0, p = 1" in place of a negative value
+        negative += isnan(C.stat) && isnan(C.pvalue)
+        @test isnan(C.stat) || 0 <= C.stat
+    end
+    @test negative > 0
 end

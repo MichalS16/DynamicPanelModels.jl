@@ -36,14 +36,22 @@ Append one "IV-style" instrument column per strictly exogenous regressor
 (`diff_data.exog_idx`, set via the `exog` keyword of `get_diff_data`/`fit`): the
 regressor itself, in the form it takes in each row (transformed in the
 differenced equation, level in the level equation). `SystemGMM` therefore uses a
-single column for both equations, as `xtabond2`'s `iv()` does (Roodman, 2009).
+single column for both equations, as `xtabond2`'s `iv()` does (Roodman, 2009). With
+`time_instruments=:level` the period dummies are zero in the differenced rows.
 
 Returns `Z` unchanged if `diff_data` has no `exog_idx` field or it is empty.
 """
 function append_exog_instruments(Z, diff_data)
     exog_idx = get(diff_data, :exog_idx, Int[])
     isempty(exog_idx) && return Z
-    return hcat(Z, diff_data.X[:, exog_idx])
+    columns = diff_data.X[:, exog_idx]  # a copy
+    if get(diff_data, :time_instruments, :both) == :level
+        # "=" cannot occur in the name of a variable, so these are the period dummies
+        dummies = startswith.(diff_data.coef_names[exog_idx], "t=")
+        differenced = [!r.is_level for r in diff_data.panel_info]
+        columns[differenced, dummies] .= 0
+    end
+    return hcat(Z, columns)
 end
 
 # Map each panel time period to its 1-based index in the sorted `valid_times`.

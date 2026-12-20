@@ -189,14 +189,6 @@ using SparseArrays
 
     # Difference-in-Hansen (C statistic) Test
     @testset "Difference-in-Hansen Test" begin
-        # Unrestricted model: same sample (n_obs), one extra instrument, higher J
-        dh = diff_hansen_test(model, mock_result(; n_inst=11, j=j_stat + 3.0))
-        @test dh isa DynamicPanelTest
-        @test dh.test_name == "Difference-in-Hansen (C)"
-        @test dh.dof == 1
-        @test isapprox(dh.stat, 3.0)
-        @test 0.0 <= dh.pvalue <= 1.0
-
         # Not nested: unrestricted has fewer/equal instruments -> error
         @test_throws ErrorException diff_hansen_test(model, mock_result(; n_inst=10))
 
@@ -204,11 +196,6 @@ using SparseArrays
         @test_throws ErrorException diff_hansen_test(
             model, mock_result(; n_inst=11, nobs=n_obs + 5)
         )
-
-        # Negative naive C is clipped to a non-rejection (C=0, p=1.0), not NaN
-        dh_neg = diff_hansen_test(model, mock_result(; n_inst=11, j=0.0))
-        @test dh_neg.stat == 0.0
-        @test dh_neg.pvalue == 1.0
 
         # A model with other regressors tests something else -> error
         unrestricted_3reg = DynamicPanelResult(

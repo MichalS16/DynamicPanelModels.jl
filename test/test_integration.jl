@@ -327,12 +327,9 @@ end
         @test ninstruments(m_fod) >= ninstruments(m_fd)
         @test all(diag(vcov(m_fod)) .> 0)
 
-        # Invalid transform / unsupported combination
+        # Invalid transform
         @test_throws ArgumentError get_diff_data(
             df, :id, :t, "y ~ lag(y)", DifferenceGMM(); transform=:nope
-        )
-        @test_throws ArgumentError get_diff_data(
-            df, :id, :t, "y ~ lag(y)", SystemGMM(); transform=:fod
         )
     end
 

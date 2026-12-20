@@ -43,9 +43,6 @@ using DynamicPanelModels
         # Same result as the equivalent string form
         @test parse_formula(@formula(gdppc ~ lag(gdppc) + investment)) ==
             parse_formula("gdppc ~ lag(gdppc) + investment")
-
-        # `lag` is only a formula marker; calling it directly errors
-        @test_throws ArgumentError lag(1.0)
     end
 
     # Difference GMM Data Preparation
@@ -222,12 +219,10 @@ using DynamicPanelModels
         # Unsupported transformation is rejected (whitelist, no eval)
         @test_throws ErrorException get_diff_data(df, :id, :t, "y ~ sin(x)", DifferenceGMM())
 
-        # Non-ASCII/unicode identifiers are rejected with a clear parse error
-        # (the identifier regex is ASCII-only by design), not silently accepted.
+        # Non-ASCII identifiers are ordinary column names
         unicode_df = rename(df, :y => Symbol("β"))
-        @test_throws ErrorException get_diff_data(
-            unicode_df, :id, :t, "β ~ lag(β)", DifferenceGMM()
-        )
+        d_unicode = get_diff_data(unicode_df, :id, :t, "β ~ lag(β)", DifferenceGMM())
+        @test d_unicode.coef_names == ["L.β"]
 
         # Deeply nested transforms (3+ levels) are rejected, not silently
         # mis-parsed: _parse_expr's regex supports exactly one level of f(var)

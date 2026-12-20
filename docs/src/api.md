@@ -32,7 +32,6 @@ estimate
 get_diff_data
 parse_formula
 build_instruments
-lag
 ngroups
 ninstruments
 is_robust

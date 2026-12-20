@@ -59,13 +59,14 @@ difference in the number of overidentifying restrictions between the two
 models. A large, significant `C` statistic indicates that the additional
 instruments in `unrestricted` are not valid.
 
-Because `J_restricted` and `J_unrestricted` are each computed with their own
-independently-estimated two-step weighting matrix (rather than a single common
-one), `C` is only guaranteed non-negative asymptotically; in finite samples —
-especially with many instruments — it can come out slightly negative. This is
-a well-documented artifact of the two-step weighting matrix, not a sign of
-error (Roodman, 2009); such cases are reported as strong non-rejection of
-`H0` (`C` clipped to `0`, `p-value = 1.0`) rather than as `NaN`.
+`J_unrestricted` is the J statistic of `unrestricted`. `J_restricted` is not the one that
+`restricted` reports: as in `xtabond2`, it is computed with the part of the moment covariance of
+`unrestricted` that belongs to the smaller instrument set (Hayashi, 2000), so that `C` cannot be
+negative. `C` therefore differs from the difference of the two reported J statistics.
+
+If that covariance is singular, as it always is with more instruments than groups, the test is not
+reliable and a warning is given. `C` can then even come out negative; both the statistic and the
+p-value are `NaN` in that case.
 
 # Arguments
 - `restricted::DynamicPanelResult`: Model estimated with the smaller instrument set.
@@ -88,6 +89,7 @@ diff_hansen_test(fewer, m)  # H0: the additional instruments are valid
 ```
 
 # References
+- Hayashi, F. (2000). *Econometrics*, Sec. 3.6. Princeton University Press.
 - Roodman, D. (2009). How to do xtabond2. *Stata Journal*, 9(1), 86-136.
 """
 function diff_hansen_test(restricted::DynamicPanelResult, unrestricted::DynamicPanelResult)
@@ -114,16 +116,47 @@ function diff_hansen_test(restricted::DynamicPanelResult, unrestricted::DynamicP
     # nested: the larger instrument set explains every column of the smaller one
     total = vec(sum(abs2, restricted.Z; dims=1))
     cross = Matrix(unrestricted.Z' * restricted.Z)
-    explained = diag(cross' * _sym_inv(unrestricted.Z' * unrestricted.Z) * cross)
+    A = _sym_inv(unrestricted.Z' * unrestricted.Z) * cross  # restricted.Z = unrestricted.Z * A
+    explained = vec(sum(cross .* A; dims=1))
     all(total .- explained .<= 1e-6 .* total) || error(
         "diff_hansen_test requires nested instrument sets: 'restricted' uses instruments that " *
         "'unrestricted' does not have.",
     )
 
     df = unrestricted.n_instruments - restricted.n_instruments
-    c_stat = max(unrestricted.j_stat - restricted.j_stat, 0.0)
+    c_stat = unrestricted.j_stat - _j_of_subset(unrestricted, restricted.Z, A)
+    # below zero by more than rounding: only possible with a singular covariance, and then there
+    # is no test. Zero with p = 1 would read as strong support for the instruments.
+    c_stat < -1e-8 * max(1, unrestricted.j_stat) &&
+        return DynamicPanelTest("Difference-in-Hansen (C)", NaN, df, NaN)
+    c_stat = max(c_stat, 0.0)
     pvalue = ccdf(Chisq(df), c_stat)
     return DynamicPanelTest("Difference-in-Hansen (C)", c_stat, df, pvalue)
+end
+
+# J of `model` re-estimated with the instruments Zs = model.Z * A and the matching part A'SA of
+# the moment covariance S that the J of `model` uses.
+function _j_of_subset(model, Zs, A)
+    scale = 1.0
+    if _reports_sargan(model)
+        S = _sym_inv(model.W)
+        g = model.Z' * model.residuals
+        scale = model.j_stat / dot(g, model.W * g)  # 1/σ²
+    else
+        S = calculate_clustered_weight_matrix(
+            model.Z,
+            model.metadata[:first_step_residuals],
+            model.metadata[:panel_info],
+            model.n_groups,
+        )
+    end
+    λ = eigvals(Symmetric(_unit_diagonal(S)))
+    first(λ) > 1e-12 * last(λ) ||
+        @warn "The covariance of the moments is singular (more instruments than groups, or nearly collinear ones), so the difference-in-Hansen test is not reliable. Use fewer instruments, e.g. `collapse=true` or `max_lag`."
+    W = _sym_inv(A' * S * A)
+    G, y = Zs' * model.X, Zs' * model.y
+    g = y - G * (_sym_inv(G' * W * G) * (G' * (W * y)))
+    return scale * dot(g, W * g)
 end
 
 # One-step fits with `robust=false` report Sargan's statistic, all others Hansen's.
@@ -155,9 +188,11 @@ where, summing per-individual (cluster) cross moments `cᵢ = ê_i'ê_{i,-m}`,
     term3 = (ê₋ₘ'X) V (X'ê₋ₘ)
 
 `term1` sums squared *individual* cross moments (not squared per-observation
-products); `term2`/`term3` use `ê₋ₘ'X` as a single sum over all retained rows.
-For a one-step `DifferenceGMM` fit with `robust=false` the homoskedastic version is used,
-as in Stata's `xtabond`: `term1` and the moment sum in `term2` replace `ê_i ê_i'` by
+products); `term2`/`term3` use `ê₋ₘ'X` as a single sum over all retained rows. After two-step
+estimation `ê` are the two-step residuals, as in `xtabond2`; `xtdpdgmm` corrects for the
+estimated weight differently, so its statistic differs somewhat.
+For a one-step `DifferenceGMM` fit in first differences with `robust=false` the homoskedastic
+version is used, as in Stata's `xtabond`: `term1` and the moment sum in `term2` replace `ê_i ê_i'` by
 `σ²H_i`. The formula above is invariant to any positive scalar rescaling of `W` (like `β̂`
 and the robust sandwich vcov), so it is unaffected by which arbitrary scale a
 one-step weight matrix happens to carry.
@@ -307,6 +342,7 @@ function _independent_restrictions(model, R, r; units=ones(length(model.coef)))
             "Dimension mismatch: R must have $(length(r)) rows and $(length(model.coef)) columns."
         )
     end
+    any(!iszero, R) || throw(ArgumentError("`R` has no nonzero element: nothing to test."))
     R = Matrix{Float64}(R) ./ units'
     F = svd(R)
     U = F.U[:, 1:count(>(1e-10 * maximum(F.S)), F.S)]

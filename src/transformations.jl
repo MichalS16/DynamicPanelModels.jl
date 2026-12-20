@@ -86,28 +86,6 @@ function parse_formula(formula::AbstractString)
     return (y_name, x_names)
 end
 
-"""
-    lag(x)
-
-Marker for a lagged regressor inside a `@formula`, e.g. `@formula(y ~ lag(y) + x)`.
-
-Lags are resolved per cross-sectional unit during data preparation
-(`get_diff_data`), so `lag` is only meaningful symbolically inside a formula and
-is never evaluated on data directly. Calling it outside a formula raises an error.
-
-# Example
-```julia
-@formula(y ~ lag(y) + x)
-```
-"""
-function lag(x)
-    return throw(
-        ArgumentError(
-            "`lag` is a formula marker; use it inside @formula, e.g. @formula(y ~ lag(y) + x)."
-        ),
-    )
-end
-
 # String representation of a single StatsModels term, matching the string-formula syntax.
 _term_string(t::Term) = string(t.sym)
 _term_string(t::FunctionTerm) = string(t.exorig)
@@ -199,10 +177,13 @@ const _TRANSFORMS = Dict{String,Function}(
     "log" => log, "log10" => log10, "log2" => log2, "exp" => exp, "sqrt" => sqrt, "abs" => abs
 )
 
+# A column name: letters of any alphabet, digits and `_`, not starting with a digit.
+const _NAME = raw"[\p{L}_][\p{L}\p{M}\p{N}_]*"
+
 # Parse a base expression `var` or `f(var)` into (var::Symbol, label::String, fn::Function).
 function _parse_expr(expr::AbstractString)
     e = strip(String(expr))
-    m = match(r"^([A-Za-z_][A-Za-z0-9_]*)\(([A-Za-z_][A-Za-z0-9_]*)\)$", e)
+    m = match(Regex("^($_NAME)\\(($_NAME)\\)\$"), e)
     if m !== nothing
         fname, var = m.captures[1], m.captures[2]
         haskey(_TRANSFORMS, fname) || error(
@@ -212,7 +193,7 @@ function _parse_expr(expr::AbstractString)
         )
         return (var=Symbol(var), label="$fname($var)", fn=_TRANSFORMS[fname])
     end
-    occursin(r"^[A-Za-z_][A-Za-z0-9_]*$", e) || error("Cannot parse formula term '$e'.")
+    occursin(Regex("^$_NAME\$"), e) || error("Cannot parse formula term '$e'.")
     return (var=Symbol(e), label=e, fn=identity)
 end
 
@@ -301,6 +282,9 @@ Prepare panel data for dynamic panel GMM estimation by constructing lagged regre
   formula, not just 2 (a lag-`L` regressor leaves no valid transformed row before
   period index `L + 2`, so a dummy for an earlier period would be identically zero).
   Dummies not identified because some period has no usable row are left out.
+- `time_instruments`: With `:level` (`SystemGMM` only) the period dummies instrument the level
+  equation only, like `xtabond2`'s `iv(..., eq(level))`; with the default `:both` also the
+  differenced equation.
 
 # Returns
 A `NamedTuple` with:
@@ -313,6 +297,7 @@ A `NamedTuple` with:
 - `id_time_to_y`: Mapping of level values for instruments.
 - `id_time_to_diff_y`: Mapping of differenced values (System GMM).
 - `valid_times`: Sorted vector of panel time periods.
+- `time_instruments`: As passed in.
 - `exog_idx`: Column indices of `X` (aligned with `coef_names`) that are strictly exogenous.
 - `fd`: First-differenced `(y, X, info)`, used by `ar_test` under `:fod`.
 - `gmm`: Data for the `predetermined`/`endogenous` instruments.
@@ -334,6 +319,7 @@ function get_diff_data(
     model::AbstractDynamicPanelModel;
     exog::AbstractVector{<:AbstractString}=String[],
     time_effects::Bool=false,
+    time_instruments::Symbol=:both,
     transform::Symbol=:fd,
     predetermined::AbstractVector{<:AbstractString}=String[],
     endogenous::AbstractVector{<:AbstractString}=String[],
@@ -343,9 +329,10 @@ function get_diff_data(
             "`transform` must be :fd (first difference) or :fod (forward orthogonal deviations).",
         ),
     )
-    (transform == :fod && model isa SystemGMM) && throw(
-        ArgumentError("Forward orthogonal deviations (:fod) are not supported for System GMM.")
-    )
+    time_instruments in (:both, :level) ||
+        throw(ArgumentError("`time_instruments` must be :both or :level."))
+    (time_instruments == :level && !(time_effects && model isa SystemGMM)) &&
+        throw(ArgumentError("`time_instruments=:level` needs SystemGMM and `time_effects=true`."))
     # Accept any Tables.jl-compatible source; work with a DataFrame internally.
     Tables.istable(data) ||
         throw(ArgumentError("`data` must be a Tables.jl-compatible table (e.g. a DataFrame)."))
@@ -403,6 +390,7 @@ function get_diff_data(
             error("'$e' is (a lag/transform of) the dependent variable and cannot be exogenous.")
         push!(exog_idx, idx)
     end
+    unique!(exog_idx)
 
     # Variables instrumented by their own lags. `shift` is the extra lag needed
     # relative to a predetermined variable: the dependent variable and endogenous
@@ -520,6 +508,7 @@ function get_diff_data(
         formula=formula,
         exog_idx=exog_idx,
         transform=transform,
+        time_instruments=time_instruments,
         fd=(y=panel.fd.y, X=X_fd, info=panel.fd.info),
         gmm=gmm,
         # Lag orders of the dependent variable appearing as regressors
@@ -621,10 +610,10 @@ function _transform_panel(
             end
         end
 
+        # The level equation's instrument Δy exists whether or not the
+        # regressors of that differenced row do.
+        diff_map[id] = differences(y, rows)
         if transform == :fd
-            # The level equation's instrument Δy exists whether or not the
-            # regressors of that differenced row do.
-            diff_map[id] = differences(y, rows)
             for k in 2:n_t
                 usable_diff(k) || continue
                 push_diff!(y_out, X_out, k)

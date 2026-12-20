@@ -151,8 +151,7 @@ guide for a full walkthrough.
 ## Current limitations
 
 First differences (`:fd`) and forward orthogonal deviations (`:fod`,
-Arellano-Bover) are supported for Difference GMM; System GMM currently
-supports first differences only. Unbalanced panels are generally supported,
+Arellano-Bover) are supported for Difference and System GMM. Unbalanced panels are generally supported,
 but highly sparse datasets may need manual preprocessing to avoid estimation
 errors or excessive data loss. Estimation is restricted to linear dynamic
 panel models with continuous dependent variables (see the scope note above).

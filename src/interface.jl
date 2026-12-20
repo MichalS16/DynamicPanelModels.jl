@@ -198,8 +198,7 @@ StatsAPI.dof_residual(model::DynamicPanelResult) = model.n_obs - length(model.co
 
 Return the formula used for estimation from the model metadata.
 
-`formula` is not part of StatsAPI (it belongs to StatsModels.jl); this package
-defines and exports its own top-level `formula` function instead.
+This is a method of `StatsModels.formula`.
 
 # Arguments
 - `model::DynamicPanelResult`: Model result object.
@@ -327,8 +326,10 @@ and time identifier `time_col`, then the model is estimated via `estimate`.
 - `predetermined`, `endogenous`: Right-hand-side variables instrumented by their own
   lags (from `x_{t-1}` and `x_{t-2}` respectively). See [`get_diff_data`](@ref).
 - `time_effects`: If `true`, include period dummies (exogenous). See [`get_diff_data`](@ref).
+- `time_instruments`: `:both` (default) or `:level`: the period dummies instrument only the level
+  equation (`SystemGMM`). See [`get_diff_data`](@ref).
 - `transform`: `:fd` (first differences, default) or `:fod` (forward orthogonal
-  deviations, Arellano-Bover; DifferenceGMM only). See [`get_diff_data`](@ref).
+  deviations, Arellano-Bover). See [`get_diff_data`](@ref).
 - `kwargs...`: Additional keyword arguments passed to `estimate` — including `steps`,
   `robust`, `collapse`, `max_lags`, `min_lag`, `max_lag`, and `drop_collinear`.
   `min_lag`/`max_lag` follow `xtabond2` numbering: under `transform=:fod`,
@@ -348,6 +349,7 @@ function StatsAPI.fit(
     time_col::Symbol,
     exog::AbstractVector{<:AbstractString}=String[],
     time_effects::Bool=false,
+    time_instruments::Symbol=:both,
     transform::Symbol=:fd,
     predetermined::AbstractVector{<:AbstractString}=String[],
     endogenous::AbstractVector{<:AbstractString}=String[],
@@ -362,6 +364,7 @@ function StatsAPI.fit(
         model_spec;
         exog=exog,
         time_effects=time_effects,
+        time_instruments=time_instruments,
         transform=transform,
         predetermined=predetermined,
         endogenous=endogenous,
