@@ -80,8 +80,8 @@ using DynamicPanelModels
         )
         data = get_diff_data(df, :id, :t, "y ~ x", SystemGMM())
 
-        # Tests on output: diffs valid at t=2,3,4; level eq. valid at t=3,4
-        @test data.n_obs == 5
+        # Diffs valid at t=2,3,4; the level equation uses every complete row (xtabond2)
+        @test data.n_obs == 7
 
         # Extract rows by type
         diff_rows = [i for (i, row) in enumerate(data.panel_info) if !row.is_level]
@@ -89,9 +89,9 @@ using DynamicPanelModels
 
         # Check counts
         @test length(diff_rows) == 3
-        @test length(level_rows) == 2
+        @test length(level_rows) == 4
         @test all(data.y[diff_rows] .== 1.0)
-        @test sort(data.y[level_rows]) == [3.0, 4.0]
+        @test sort(data.y[level_rows]) == [1.0, 2.0, 3.0, 4.0]
         @test haskey(data.id_time_to_diff_y, 1)
         @test haskey(data.id_time_to_diff_y[1], 3)
         @test data.id_time_to_diff_y[1][3] == 1.0

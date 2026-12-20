@@ -20,7 +20,7 @@ using StatsAPI: RegressionModel
     @testset "Estimator Structs" begin
         # DifferenceGMM
         diff_model = DifferenceGMM()
-        @test diff_model.robust == false
+        @test diff_model.robust == true
         @test diff_model.steps == 1
         @test diff_model.windmeijer == true
 

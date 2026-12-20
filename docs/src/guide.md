@@ -6,7 +6,7 @@ CurrentModule = DynamicPanelModels
 
 ## Installation
 
-The package is registered in the Julia General registry (Julia 1.12+):
+The package is registered in the Julia General registry (Julia 1.6+):
 
 ```julia
 using Pkg
@@ -46,11 +46,111 @@ model = fit(DifferenceGMM(robust=true), df;
 Three estimators are available: [`DifferenceGMM`](@ref) (Arellano-Bond, 1991),
 [`SystemGMM`](@ref) (Blundell-Bond, 1998), and [`AndersonHsiao`](@ref) (1981).
 Regressors passed via `exog` are additionally used as their own GMM
-instruments; without it, non-lagged regressors are only weakly identified
-through their correlation with the lagged-dependent-variable instruments.
+instruments. A regressor that is in none of `exog`, `predetermined` and `endogenous` (see below)
+is identified only through lags of `y`, and `fit` warns: in a simulation with 200 individuals
+its estimate was five times as dispersed.
 Setting `time_effects=true` adds period dummies to absorb common time shocks,
 and `transform=:fod` switches `DifferenceGMM` from first differences to
 forward orthogonal deviations, which handles unbalanced panels better.
+
+## Regressors that are not strictly exogenous
+
+Choose the assumption for each right-hand-side variable:
+
+| Keyword | Assumption | Instruments in differences |
+|---|---|---|
+| `exog` | uncorrelated with all errors | the variable itself |
+| `predetermined` | may react to past errors | `x_{t-1}` and earlier |
+| `endogenous` | also correlated with the current error | `x_{t-2}` and earlier |
+
+With `SystemGMM`, `exog` also requires the variable to be uncorrelated with the individual
+effect, because it instruments the level equation. That often fails in practice: in a simulation
+where a strictly exogenous `x` was correlated with the effect, its coefficient (true value 1)
+was estimated at 1.39 and the J test rejected only 13% of the time. Declaring it
+`predetermined` removed the bias.
+
+```julia
+fit(SystemGMM(robust=true, steps=2), df;
+    formula = "n ~ lag(n) + w + k", id_col = :firm, time_col = :year,
+    endogenous = ["w"], predetermined = ["k"], collapse = true)
+```
+
+These instruments multiply quickly. Keep their number below the number of groups with
+`collapse=true` or `max_lag`.
+
+## Which standard errors and J test
+
+Keep `robust=true`, the default; two-step
+estimates then carry the Windmeijer correction. Without it a nominal 5% Wald test on two-step
+Difference GMM rejected a true hypothesis 22-26% of the time in a simulation, and 8-10% with it
+(see [`robust_test`](@ref) below for the alternative). With `SystemGMM`, one-step non-robust
+standard errors are usually too small, because the level errors contain the individual
+effect.
+
+With `robust=true`, and always with `SystemGMM`, the reported J statistic is Hansen's, from the
+two-step weight, also after a one-step fit. One-step `DifferenceGMM` with `robust=false` reports
+Sargan's, which assumes homoskedastic errors. In a simulation with valid instruments and strongly
+heteroskedastic errors, Sargan's test rejected 98% of the time at the 5% level and Hansen's 4%.
+
+With very persistent series (autoregressive coefficient 0.9 or higher) and short panels the
+usual confidence intervals cover far too rarely. Use [`robust_confint`](@ref) (see below), or
+at least `collapse=true`, which raised the coverage of System GMM to 90-94% in simulations.
+
+## Conventions
+
+The defaults follow `xtabond2`: System GMM uses every complete level row and the `h(3)`
+first-step weight, Difference GMM under `transform=:fod` uses `(Z'Z)^-1`, and serial
+correlation is always tested on first-differenced residuals. `min_lag`/`max_lag` are
+numbered as in first differences under both transforms. In System GMM `min_lag = a` also moves
+the level equation's instruments back, to the difference dated `t - a + 1`. Each `exog` variable is one
+instrument column.
+
+## Weak instruments and persistent series
+
+With a persistent series, lagged levels predict the differences poorly: estimates are biased
+and `confint` is too narrow. [`robust_confint`](@ref) gives a confidence set that stays valid:
+
+```julia
+robust_confint(model, "L.y")   # (intervals = [(lower, upper)], truncated = false)
+```
+
+In a simulation with 200 individuals and 6 periods, nominal 95% intervals of two-step System
+GMM covered the true coefficient 82%, 71% and 64% of the time at 0.8, 0.9 and 0.95; the robust
+set covered it 94% of the time in all three. The same held for Difference GMM (93-95% for
+coefficients from 0.2 to 0.95). The set is wider, about three times at 0.9 for System GMM, and
+may be unbounded, which means the data say little about the coefficient.
+
+[`robust_test`](@ref) tests any linear restrictions in the same way. Prefer it to `wald_test` with
+few individuals or many instruments: both coefficients of the model above equal to 0.5 is
+
+```julia
+robust_test(model, [1 0; 0 1], [0.5, 0.5])
+```
+
+Both use the Kleibergen K test together with a J test. `method=:S` uses the Stock-Wright test,
+which the numbers above refer to. In the same simulations the default covered 94-97% of the time
+and its sets were usually 20-36% narrower. As a joint test of both coefficients with 100
+individuals it rejected the truth 2-4% of the time at the 5% level, `wald_test` 11-22%. With very
+weak identification (Difference GMM at 0.9 or higher) both are unbounded.
+
+A `DifferenceGMM` fit in which the lag of `y` is the only endogenous regressor also runs the
+test of Montiel Olea and Pflueger (2013): `model.metadata[:first_stage_F]` is the
+cluster-robust effective F and `model.metadata[:first_stage_critical]` its 5% critical value
+for a worst-case relative bias of 10%. A smaller F raises a warning. The test is derived for
+two-stage least squares, so for two-step GMM read it as a diagnostic; `robust_confint` does
+not depend on it.
+
+## Comparing with other software
+
+Implementations of System GMM choose different first-step weight matrices and
+instruments, so their numbers differ without any of them being wrong. This package
+follows `xtabond2`; expect other results from Stata's `xtdpdsys` or R's `plm`. State the
+software and its settings when you report estimates.
+
+What has been checked: Difference GMM reproduces model a1 of Table 4 in Arellano and
+Bond (1991) as printed in Stata's `xtabond` manual. System GMM agrees with `pydynpd`, and
+its Monte Carlo mean and dispersion are close to Table 2a of Blundell and Bond (1998).
+It has not been compared with Stata directly.
 
 ## Methodology
 
@@ -81,8 +181,8 @@ OLS/within estimation is biased — Nickell, 1981). Differencing removes
 - **Anderson-Hsiao** ([`AndersonHsiao`](@ref), 1981) instruments each
   lagged-difference regressor ``\Delta y_{i,t-k}`` with a single lagged level
   ``y_{i,t-k-1}`` (so ``y_{i,t-2}`` for the usual one-lag model), giving a
-  consistent but less-efficient IV baseline (it is the ``T=2``-instrument
-  special case that Arellano-Bond generalizes).
+  consistent but less-efficient IV baseline. With three periods it coincides with
+  Difference GMM.
 
 Standard errors follow Windmeijer (2005): the naive two-step GMM covariance
 understates variability because it ignores the estimation error in the
@@ -118,7 +218,7 @@ significant AR(2) statistic instead points to model misspecification.
 ```julia
 using Plots
 plot(model)              # four-panel diagnostic dashboard
-plot(model, :residuals)  # standardized residuals over time
+plot(model, :residuals)  # standardized residuals by observation
 ```
 
 The [API Reference](@ref) lists every exported function.

@@ -24,6 +24,11 @@ Throws an error if:
 - no valid regressors are provided,
 - duplicate regressors are present,
 - the dependent variable appears on the right-hand side.
+
+# Example
+```julia
+parse_formula("y ~ lag(y, 1:2) + x")
+```
 """
 function parse_formula(formula::AbstractString)
     # Trim whitespace
@@ -89,6 +94,11 @@ Marker for a lagged regressor inside a `@formula`, e.g. `@formula(y ~ lag(y) + x
 Lags are resolved per cross-sectional unit during data preparation
 (`get_diff_data`), so `lag` is only meaningful symbolically inside a formula and
 is never evaluated on data directly. Calling it outside a formula raises an error.
+
+# Example
+```julia
+@formula(y ~ lag(y) + x)
+```
 """
 function lag(x)
     return throw(
@@ -101,6 +111,9 @@ end
 # String representation of a single StatsModels term, matching the string-formula syntax.
 _term_string(t::Term) = string(t.sym)
 _term_string(t::FunctionTerm) = string(t.exorig)
+function _term_string(t)
+    return error("Unsupported formula term '$t' (no interactions). Add it as a column of the data.")
+end
 
 """
     parse_formula(f::FormulaTerm) -> Tuple{String, Vector{String}}
@@ -120,6 +133,65 @@ function parse_formula(f::FormulaTerm)
     end
     isempty(x_terms) && error("Missing independent variables (right side of ~).")
     return parse_formula("$y_name ~ " * join(x_terms, " + "))
+end
+
+# Every calendar period from first to last, so a position in the result is a period
+# index. The step is the smallest observed one (2000, 2005, ... steps by 5).
+# Monthly, quarterly and yearly `Date`s and `YYYYMM` integers are counted in months,
+# `YYYYQ` integers in quarters, weekly and seven-day daily `Date`s in days.
+# shortcut: business-day data keeps the observed days (holidays are not gaps), so a
+# trading day missing for *every* individual is not seen as a gap either.
+function _time_grid(times::AbstractVector{T}) where {T}
+    u = sort(unique(times))::Vector{T}
+    # `Union{Missing,Int}` or `Any` columns hide the element type the rules below need
+    v = identity.(u)
+    typeof(v) == typeof(u) || return convert(Vector{T}, _time_grid(v))
+    length(u) > 1 || return u
+    if eltype(u) <: DateTime && all(t -> t == DateTime(Date(t)), u)
+        return DateTime.(_time_grid(Date.(u)))
+    end
+    if eltype(u) <: AbstractString
+        # "10" sorts before "2"
+        all(t -> length(t) == length(u[1]), u) ||
+            error("Text periods of unequal length do not sort by time. Use numbers or dates.")
+        return u
+    end
+    if eltype(u) <: Date &&
+        (length(unique(dayofmonth.(u))) == 1 || all(d -> d == lastdayofmonth(d), u))
+        shift = length(unique(dayofmonth.(u))) == 1 ? identity : lastdayofmonth
+        m = _time_grid([12 * year(d) + month(d) for d in u])
+        return [shift(u[1] + Month(k - m[1])) for k in m]
+    end
+    if eltype(u) <: Date
+        step = minimum(Dates.value.(diff(u)))
+        weekly = step == 7 && all(d -> Dates.value(d - u[1]) % 7 == 0, u)
+        daily = step == 1 && issubset((6, 7), dayofweek.(u))
+        return weekly || daily ? collect(u[1]:Day(step):u[end]) : u
+    end
+    eltype(u) <: Real || return u
+    if all(v -> isinteger(v) && 150001 <= v <= 250012 && 1 <= mod(v, 100) <= 12, u)
+        # months since year 0; already-counted months never fall in this range
+        m = _time_grid([12 * div(Int(v), 100) + Int(mod(v, 100)) - 1 for v in u])
+        return [convert(eltype(u), 100 * div(k, 12) + mod(k, 12) + 1) for k in m]
+    end
+    if all(v -> isinteger(v) && 15001 <= v <= 25004 && 1 <= mod(v, 10) <= 4, u)
+        # quarters since year 0
+        q = _time_grid([4 * div(Int(v), 10) + Int(mod(v, 10)) - 1 for v in u])
+        return [convert(T, 10 * div(k, 4) + mod(k, 4) + 1) for k in q]
+    end
+    step = minimum(diff(u))
+    pos = (u .- u[1]) ./ step
+    all(p -> isapprox(p, round(p); atol=1e-6), pos) || return u
+    pos[end] < 100 * length(u) || error(
+        "Periods run from $(u[1]) to $(u[end]), but only $(length(u)) occur. Check the time column.",
+    )
+    grid = [convert(eltype(u), u[1] + step * i) for i in 0:round(Int, pos[end])]
+    grid[round.(Int, pos) .+ 1] = u
+    return grid
+end
+
+function _period_map(times::AbstractVector{T}) where {T}
+    return Dict{T,Int}(t => i for (i, t) in enumerate(_time_grid(times)::Vector{T}))
 end
 
 # Whitelisted unary transformations usable in formulas (no `eval`, for safety).
@@ -201,7 +273,10 @@ Prepare panel data for dynamic panel GMM estimation by constructing lagged regre
 # Arguments
 - `data`: Panel dataset as any Tables.jl-compatible source (e.g. a `DataFrame`).
 - `id_col::Symbol`: Column identifying individuals.
-- `time_col::Symbol`: Column identifying time periods.
+- `time_col::Symbol`: Column identifying time periods: numbers, `YYYYMM` or `YYYYQ`
+  integers, or `Date`s (yearly, quarterly, monthly, weekly or daily; also `DateTime`s at
+  midnight). Missing periods are detected as gaps, except in business-day data. In text
+  periods such as `"2001Q1"` a period missing for everyone is not detected.
 - `formula`: Model formula as a string (`"y ~ lag(y) + x"`) or a StatsModels
   `@formula`. Supported term syntax:
     - `lag(var)` / `lag(var, k)` — first / `k`-th lag; `lag(var, a:b)` expands to one
@@ -209,16 +284,23 @@ Prepare panel data for dynamic panel GMM estimation by constructing lagged regre
     - Whitelisted transforms `log, log10, log2, exp, sqrt, abs`, usable on either side
       and nested in a lag, e.g. `log(y) ~ lag(log(y)) + log(x)`.
 - `model::AbstractDynamicPanelModel`: GMM estimator type (Difference or System GMM).
-- `exog`: Names of right-hand-side regressors (as they appear in `coef_names`, e.g. `"x1"`
-  or `"L.x1"`) that are strictly exogenous. These are appended to the instrument matrix as
+- `exog`: Names of right-hand-side regressors (as in `coef_names`, e.g. `"x1"` or `"L.x1"`,
+  or as in the formula, e.g. `"lag(x1, 0:1)"`) that are strictly exogenous (for `SystemGMM` also uncorrelated with the individual effect,
+  see [`SystemGMM`](@ref)). These are appended to the instrument matrix as
   their own ("IV-style") instrument column, following standard practice for GMM dynamic
   panel estimators (Roodman, 2009); this is in addition to using them directly as
   regressors. The dependent variable (or its lag) may not be marked exogenous.
+- `predetermined`: Right-hand-side variables (e.g. `"k"`) uncorrelated with the
+  current and future errors but possibly correlated with past ones. They are
+  instrumented by their own lags (GMM-style): `x_{t-1}` and earlier.
+- `endogenous`: Variables also correlated with the current error. Instrumented by
+  `x_{t-2}` and earlier, like the dependent variable.
 - `time_effects`: If `true`, add period dummies (as exogenous regressors) for every
   period identified in the transformed sample; the earliest periods are the reference
   (unidentified), where "earliest" depends on the deepest lag used anywhere in the
   formula, not just 2 (a lag-`L` regressor leaves no valid transformed row before
   period index `L + 2`, so a dummy for an earlier period would be identically zero).
+  Dummies not identified because some period has no usable row are left out.
 
 # Returns
 A `NamedTuple` with:
@@ -232,6 +314,17 @@ A `NamedTuple` with:
 - `id_time_to_diff_y`: Mapping of differenced values (System GMM).
 - `valid_times`: Sorted vector of panel time periods.
 - `exog_idx`: Column indices of `X` (aligned with `coef_names`) that are strictly exogenous.
+- `fd`: First-differenced `(y, X, info)`, used by `ar_test` under `:fod`.
+- `gmm`: Data for the `predetermined`/`endogenous` instruments.
+
+# Example
+```julia
+data = get_diff_data(df, :id, :time, "y ~ lag(y) + x", DifferenceGMM(); exog=["x"])
+data.y, data.X, data.coef_names
+```
+
+# References
+- Arellano, M., & Bond, S. (1991). Some tests of specification for panel data. *Review of Economic Studies*, 58(2), 277-297.
 """
 function get_diff_data(
     data,
@@ -242,6 +335,8 @@ function get_diff_data(
     exog::AbstractVector{<:AbstractString}=String[],
     time_effects::Bool=false,
     transform::Symbol=:fd,
+    predetermined::AbstractVector{<:AbstractString}=String[],
+    endogenous::AbstractVector{<:AbstractString}=String[],
 )
     transform in (:fd, :fod) || throw(
         ArgumentError(
@@ -281,12 +376,15 @@ function get_diff_data(
     y_spec = only(_parse_term(y_name))
     y_spec.lag == 0 || error("The dependent variable cannot be lagged.")
     x_specs = isempty(x_terms) ? NamedTuple[] : reduce(vcat, _parse_term.(x_terms))
+    any(s -> s.var == y_spec.var && s.lag == 0, x_specs) && error(
+        "The current value of '$(y_spec.var)' cannot be a regressor; use lags of order 1 or higher.",
+    )
 
     # Check base-variable existence & numeric type
     base_vars = unique([y_spec.var; [s.var for s in x_specs]])
     for v in base_vars
         v in propertynames(df) || error("Variable '$v' missing in DataFrame.")
-        eltype(df[!, v]) <: Number || error("Variable '$v' must be numeric.")
+        nonmissingtype(eltype(df[!, v])) <: Number || error("Variable '$v' must be numeric.")
     end
 
     # Coefficient names from the parsed specs
@@ -296,7 +394,8 @@ function get_diff_data(
     # (including a lag of a strictly exogenous covariate) may be exogenous, but the
     # dependent variable and its lags may not.
     exog_idx = Int[]
-    for e in exog
+    written(e) = startswith(strip(e), "lag(") ? _coef_name.(_parse_term(e)) : [e]
+    for e in reduce(vcat, written.(exog); init=String[])
         idx = findfirst(==(e), coef_names)
         idx === nothing &&
             error("Exogenous regressor '$e' is not a right-hand-side term in the formula.")
@@ -305,10 +404,42 @@ function get_diff_data(
         push!(exog_idx, idx)
     end
 
+    # Variables instrumented by their own lags. `shift` is the extra lag needed
+    # relative to a predetermined variable: the dependent variable and endogenous
+    # regressors need one more.
+    gmm_specs = Tuple{NamedTuple,Int}[]
+    for (names, shift) in ((endogenous, 0), (predetermined, -1)), name in names
+        s = _parse_expr(name)
+        any(x -> x.label == s.label, x_specs) ||
+            error("'$name' is not a right-hand-side variable of the formula.")
+        s.var == y_spec.var &&
+            error("'$name' is the dependent variable; it is already instrumented.")
+        any(i -> x_specs[i].label == s.label, exog_idx) &&
+            error("'$name' cannot be both exogenous and endogenous/predetermined.")
+        any(g -> g[1].label == s.label, gmm_specs) && error("'$name' is listed twice.")
+        push!(gmm_specs, (s, shift))
+    end
+
+    bare = [
+        coef_names[i] for (i, s) in enumerate(x_specs) if
+        s.var != y_spec.var && !(i in exog_idx) && !any(g -> g[1].label == s.label, gmm_specs)
+    ]
+    isempty(bare) ||
+        @warn "No instruments of their own for $(join(bare, ", ")): only lags of the dependent variable identify them, so estimates can be very imprecise. List each in `exog`, `predetermined` or `endogenous`." maxlog =
+            1
+
+    absent(v) = ismissing(v) || (v isa Number && isnan(v))
+    any(absent, df[!, id_col]) && error("ID column '$id_col' has missing values.")
+    any(absent, df[!, time_col]) && error("Time column '$time_col' has missing values.")
+
     # Sort DataFrame by ID and Time
     df_sorted = sort(df, [id_col, time_col])
-    ids = unique(df_sorted[!, id_col])
-    valid_times = sort(unique(df_sorted[!, time_col]))
+    observed_times = sort(unique(df_sorted[!, time_col]))
+    observed_times isa Vector || error(
+        "Time column '$time_col' must hold plain numbers or dates, not $(typeof(observed_times)).",
+    )
+    valid_times = _time_grid(observed_times)::typeof(observed_times)
+    period_of = Dict(t => i for (i, t) in enumerate(valid_times))
 
     # Time-effect dummies, treated as exogenous regressors instrumented by
     # themselves. In the first-differenced equation, the earliest retained row
@@ -316,9 +447,12 @@ function get_diff_data(
     # 1..L, so the first valid *differenced* pair needs row L+2); a dummy for
     # any earlier period would be identically zero across the retained sample
     # (unidentified / rank-deficient), not just "one degree of freedom" short.
-    # For lag-1-only formulas this reduces to the original T-2 rule.
-    max_lag_order = isempty(x_specs) ? 1 : max(1, maximum(s.lag for s in x_specs))
-    dummy_periods = time_effects ? valid_times[(max_lag_order + 2):end] : eltype(valid_times)[]
+    max_lag_order = maximum(s.lag for s in x_specs)
+    dummy_periods = if time_effects
+        filter(in(Set(observed_times)), valid_times[(max_lag_order + 2):end])
+    else
+        eltype(valid_times)[]
+    end
     n_x = length(x_specs)
     n_dummy = length(dummy_periods)
     # SystemGMM's level equation needs its own intercept (dynamic panel GMM
@@ -337,135 +471,36 @@ function get_diff_data(
         push!(exog_idx, n_x + n_dummy + 1)
     end
 
-    # Concrete id/time element types keep the lookups and panel metadata
-    # type-stable (avoids boxing identifiers as `Any` in the hot data-prep loop).
-    ID = eltype(ids)
-    TIME = eltype(valid_times)
-
-    # Initialize Lookups
-    id_time_to_y = Dict{ID,Dict{TIME,Float64}}()
-    id_time_to_diff_y = Dict{ID,Dict{TIME,Float64}}()
-
-    # Prepare Storage
-    y_final = Float64[]
-    X_final = Vector{Float64}[]
-    panel_info = NamedTuple{(:id, :time, :is_level),Tuple{ID,TIME,Bool}}[]
-
-    # Iterate Groups. `df_sorted` is sorted by (id, time), so `groupby` yields
-    # contiguous per-individual SubDataFrames in one pass (no per-group full-table
-    # masking), with rows already ordered by time within each group.
-    for id_data in groupby(df_sorted, id_col; sort=true)
-        times = id_data[!, time_col]
-        n_t = length(times)
-
-        # Skip if too short
-        if n_t < 3
-            continue
-        end
-
-        # Group identifier (homogeneous within the group)
-        id = id_data[1, id_col]
-
-        # Extract (possibly transformed) response levels
-        y_vals = y_spec.fn.(Float64.(id_data[!, y_spec.var]))
-
-        # Build regressor levels: apply the transform, then shift by the lag order.
-        X_vals = zeros(n_t, n_cols)
-        for (j, s) in enumerate(x_specs)
-            col = s.fn.(Float64.(id_data[!, s.var]))
-            if s.lag == 0
-                X_vals[:, j] = col
-            elseif s.lag < n_t
-                X_vals[(s.lag + 1):end, j] = col[1:(end - s.lag)]
-                X_vals[1:(s.lag), j] .= NaN
-            else
-                X_vals[:, j] .= NaN   # lag deeper than the group: no valid values
-            end
-        end
-
-        # Time-effect dummy columns (levels; differenced along with the rest)
-        for (jd, p) in enumerate(dummy_periods)
-            X_vals[:, n_x + jd] = Float64.(times .== p)
-        end
-
-        # SystemGMM level-equation constant: 1.0 at every period, so it
-        # differences to exactly 0 (transformed equation) but is 1 in levels.
-        has_level_const && (X_vals[:, n_x + n_dummy + 1] .= 1.0)
-
-        # Store Level Values Lookup
-        group_y_map = Dict{TIME,Float64}()
-        for (k, t) in enumerate(times)
-            group_y_map[t] = y_vals[k]
-        end
-        id_time_to_y[id] = group_y_map
-
-        # Transformed equation: first differences (:fd) or forward orthogonal
-        # deviations (:fod, Arellano-Bover 1995).
-        group_diff_map = Dict{TIME,Float64}()
-        if transform == :fd
-            for k in 2:n_t
-                times[k] - times[k - 1] == 1 || continue  # skip across an internal time gap
-                dy = y_vals[k] - y_vals[k - 1]
-                dX = @views X_vals[k, :] - X_vals[k - 1, :]
-                if !isnan(dy) && !any(isnan, dX)
-                    push!(y_final, dy)
-                    push!(X_final, dX)
-                    push!(panel_info, (id=id, time=times[k], is_level=false))
-                    group_diff_map[times[k]] = dy
-                end
-            end
-        else  # :fod — subtract the mean of all future observations, then scale.
-            # Suffix sums turn each mean(fut) into an O(1) lookup instead of an
-            # O(T-k) reduction, avoiding an O(T^2) pass per individual. NaN still
-            # propagates through the running sum exactly as it would through a
-            # fresh `mean` call, so a lagged-regressor NaN in the tail correctly
-            # NaNs out the mean (and hence the observation) for earlier k, too.
-            y_suffix = cumsum(@view y_vals[end:-1:1])[end:-1:1]  # y_suffix[k] = sum(y_vals[k:end])
-            X_suffix = cumsum(@view X_vals[end:-1:1, :]; dims=1)[end:-1:1, :]
-            for k in 1:(n_t - 1)
-                Tf = n_t - k
-                c = sqrt(Tf / (Tf + 1))
-                y_fut_mean = (y_suffix[k + 1]) / Tf
-                x_fut_mean = @views (X_suffix[k + 1, :]) ./ Tf
-                y_star = c * (y_vals[k] - y_fut_mean)
-                x_star = c .* (@view(X_vals[k, :]) .- x_fut_mean)
-                if !isnan(y_star) && !any(isnan, x_star)
-                    push!(y_final, y_star)
-                    push!(X_final, x_star)
-                    push!(panel_info, (id=id, time=times[k], is_level=false))
-                    group_diff_map[times[k]] = y_star
-                end
-            end
-        end
-        id_time_to_diff_y[id] = group_diff_map
-
-        # Level Equation (System GMM Only)
-        if model isa SystemGMM
-            # Append level observations
-            for k in 3:n_t
-                lev_y = y_vals[k]
-                lev_X = X_vals[k, :]
-
-                # Check validity
-                if !isnan(lev_y) && !any(isnan, lev_X)
-                    push!(y_final, lev_y)
-                    push!(X_final, lev_X)
-                    push!(panel_info, (id=id, time=times[k], is_level=true))
-                end
-            end
-        end
-    end
-
-    # Finalize
+    # Columns are pulled out of the DataFrame once and handed to a function barrier,
+    # so the per-row loop works on concretely typed vectors.
+    levels(s) = s.fn.(Float64.(coalesce.(df_sorted[!, s.var], NaN)))
+    times = df_sorted[!, time_col]
+    panel = _transform_panel(
+        df_sorted[!, id_col],
+        times,
+        Int[period_of[t] for t in times],
+        levels(y_spec),
+        Vector{Float64}[levels(s) for s in x_specs],
+        Int[s.lag for s in x_specs],
+        dummy_periods,
+        Vector{Float64}[levels(g[1]) for g in gmm_specs],
+        n_cols,
+        model isa SystemGMM,
+        transform,
+    )
+    y_final, X_mat, panel_info = panel.y, panel.X, panel.panel_info
+    id_time_to_y, id_time_to_diff_y = panel.levels, panel.diffs
     n_obs = length(y_final)
     if n_obs == 0
         error("No valid observations generated. Check data quality or panel length.")
     end
-
-    # Convert X list to Matrix
-    X_mat = zeros(n_obs, n_cols)
-    for i in 1:n_obs
-        X_mat[i, :] = X_final[i]
+    gmm = [(levels=m.levels, diffs=m.diffs, shift=g[2]) for (m, g) in zip(panel.gmm, gmm_specs)]
+    X_fd = panel.fd.X
+    drop = _redundant_dummies(X_mat, (n_x + 1):(n_x + n_dummy), has_level_const ? [n_cols] : Int[])
+    if !isempty(drop)
+        kept = setdiff(1:n_cols, drop)
+        X_mat, X_fd, coef_names = X_mat[:, kept], X_fd[:, kept], coef_names[kept]
+        exog_idx = [findfirst(==(i), kept) for i in exog_idx if i in kept]
     end
 
     # Return results
@@ -475,7 +510,7 @@ function get_diff_data(
         coef_names=coef_names,
         panel_info=panel_info,
         n_obs=n_obs,
-        # Only groups that actually contribute a retained row (not `length(ids)`,
+        # Only groups that actually contribute a retained row (not every id,
         # which also counts groups dropped for being too short or fully NaN'd
         # out by lags/gaps) — this feeds instrument-count/group diagnostics.
         n_groups=length(Set(r.id for r in panel_info)),
@@ -485,9 +520,161 @@ function get_diff_data(
         formula=formula,
         exog_idx=exog_idx,
         transform=transform,
+        fd=(y=panel.fd.y, X=X_fd, info=panel.fd.info),
+        gmm=gmm,
         # Lag orders of the dependent variable appearing as regressors
         # (e.g. [1, 2] for `y ~ lag(y) + lag(y, 2) + x`); AndersonHsiao needs
         # one level instrument per such lag.
         y_lag_orders=[s.lag for s in x_specs if s.var == y_spec.var && s.lag > 0],
+    )
+end
+
+# Dummies that are zero or collinear with later ones (and the constant) in the retained rows,
+# because some period has no usable row. The effects of such periods are not identified.
+function _redundant_dummies(X, dummies, constant)
+    isempty(dummies) && return Int[]
+    # the triangular factor has the same collinear columns as X and only a few rows
+    R = qr(X[:, [constant; dummies]]).R
+    rank_of(cols) = _qr_rank(qr(_unit_cols(R[:, cols]), _PIVOT))
+    rank_of(axes(R, 2)) == size(R, 2) && return Int[]
+    kept = collect(eachindex(constant))
+    for j in size(R, 2):-1:(length(constant) + 1)
+        rank_of([kept; j]) > length(kept) && push!(kept, j)
+    end
+    return [dummies[j - length(constant)] for j in setdiff(axes(R, 2), kept)]
+end
+
+# Per-individual transformation of concretely typed, (id, time)-sorted columns.
+function _transform_panel(
+    ids::AbstractVector,
+    times::AbstractVector,
+    periods::Vector{Int},
+    y::Vector{Float64},
+    x::Vector{Vector{Float64}},
+    lags::Vector{Int},
+    dummy_periods::AbstractVector,
+    w::Vector{Vector{Float64}},
+    n_cols::Int,
+    system::Bool,
+    transform::Symbol,
+)
+    ID, TIME = eltype(ids), eltype(times)
+    Map = Dict{ID,Dict{TIME,Float64}}
+    lev_map, diff_map = Map(), Map()
+    gmm = [(levels=Map(), diffs=Map()) for _ in w]
+    y_out, X_out = Float64[], Float64[]  # X_out holds the rows one after another
+    panel_info = NamedTuple{(:id, :time, :is_level),Tuple{ID,TIME,Bool}}[]
+    fd_y, fd_X = Float64[], Float64[]
+    fd_info = NamedTuple{(:id, :time),Tuple{ID,TIME}}[]
+    n_x, n_dummy = length(x), length(dummy_periods)
+
+    # Differences of `v` between consecutive periods, keyed by the later time.
+    function differences(v, rows)
+        d = Dict{TIME,Float64}()
+        for r in (first(rows) + 1):last(rows)
+            periods[r] - periods[r - 1] == 1 || continue
+            isfinite(v[r] - v[r - 1]) && (d[times[r]] = v[r] - v[r - 1])
+        end
+        return d
+    end
+
+    start = 1
+    while start <= length(ids)
+        stop = start
+        while stop < length(ids) && isequal(ids[stop + 1], ids[start])
+            stop += 1
+        end
+        rows, start = start:stop, stop + 1
+        n_t = length(rows)
+        id, offset = ids[first(rows)], first(rows) - 1
+        group_periods = view(periods, rows)
+
+        # Regressor levels, lagged by calendar period; dummies; level constant.
+        X = zeros(n_t, n_cols)
+        for j in 1:n_x, k in 1:n_t
+            target = group_periods[k] - lags[j]
+            src = searchsortedfirst(group_periods, target)
+            found = src <= n_t && group_periods[src] == target
+            X[k, j] = found ? x[j][offset + src] : NaN
+        end
+        for (jd, p) in enumerate(dummy_periods), k in 1:n_t
+            X[k, n_x + jd] = times[offset + k] == p
+        end
+        system && (X[:, n_cols] .= 1.0)
+
+        group_y = view(y, rows)
+        lev_map[id] = Dict{TIME,Float64}(times[r] => y[r] for r in rows)
+        for (m, v) in zip(gmm, w)
+            m.levels[id] = Dict{TIME,Float64}(times[r] => v[r] for r in rows)
+            m.diffs[id] = differences(v, rows)
+        end
+
+        # A row of first differences is usable if it has no gap and no missing value.
+        usable_diff(k) =
+            group_periods[k] - group_periods[k - 1] == 1 &&
+            isfinite(group_y[k] - group_y[k - 1]) &&
+            all(j -> isfinite(X[k, j] - X[k - 1, j]), 1:n_cols)
+        function push_diff!(yy, XX, k)
+            push!(yy, group_y[k] - group_y[k - 1])
+            for j in 1:n_cols
+                push!(XX, X[k, j] - X[k - 1, j])
+            end
+        end
+
+        if transform == :fd
+            # The level equation's instrument Δy exists whether or not the
+            # regressors of that differenced row do.
+            diff_map[id] = differences(y, rows)
+            for k in 2:n_t
+                usable_diff(k) || continue
+                push_diff!(y_out, X_out, k)
+                push!(panel_info, (id=id, time=times[offset + k], is_level=false))
+            end
+        else
+            for k in 2:n_t  # first differences, kept only for the AR tests
+                usable_diff(k) || continue
+                push_diff!(fd_y, fd_X, k)
+                push!(fd_info, (id=id, time=times[offset + k]))
+            end
+            # Forward orthogonal deviations (Arellano-Bover, 1995). Means run over
+            # the *usable* future rows only; running sums keep it O(T).
+            stars = Tuple{Int,Float64,Vector{Float64}}[]
+            y_sum, x_sum, Tf = 0.0, zeros(n_cols), 0
+            for k in n_t:-1:1
+                isfinite(group_y[k]) && all(isfinite, view(X, k, :)) || continue
+                if Tf > 0
+                    c = sqrt(Tf / (Tf + 1))
+                    push!(stars, (k, c * (group_y[k] - y_sum / Tf), c .* (X[k, :] .- x_sum ./ Tf)))
+                end
+                y_sum += group_y[k]
+                x_sum .+= view(X, k, :)
+                Tf += 1
+            end
+            for (k, y_star, x_star) in reverse!(stars)
+                push!(y_out, y_star)
+                append!(X_out, x_star)
+                push!(panel_info, (id=id, time=times[offset + k], is_level=false))
+            end
+        end
+
+        # Level equation (System GMM): every row with complete data, as `xtabond2`.
+        system || continue
+        for k in 1:n_t
+            isfinite(group_y[k]) && all(isfinite, view(X, k, :)) || continue
+            push!(y_out, group_y[k])
+            append!(X_out, view(X, k, :))
+            push!(panel_info, (id=id, time=times[offset + k], is_level=true))
+        end
+    end
+
+    as_matrix(v) = permutedims(reshape(v, n_cols, length(v) ÷ n_cols))
+    return (
+        y=y_out,
+        X=as_matrix(X_out),
+        panel_info=panel_info,
+        levels=lev_map,
+        diffs=diff_map,
+        fd=(y=fd_y, X=as_matrix(fd_X), info=fd_info),
+        gmm=gmm,
     )
 end

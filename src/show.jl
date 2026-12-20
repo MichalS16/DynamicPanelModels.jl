@@ -73,6 +73,8 @@ function Base.show(io::IO, model::DynamicPanelResult)
     @printf(io, "  %-22s %-s\n", "Formula:", formula_str)
     se_type = if model.windmeijer
         "Windmeijer (2005) corrected"
+    elseif startswith(method_str, "2-step")
+        "Two-step, uncorrected (too small)"
     elseif model.robust
         "Robust (cluster-sandwich)"
     else
@@ -84,6 +86,15 @@ function Base.show(io::IO, model::DynamicPanelResult)
         io, "  %-22s %12d    %-15s %12d\n", "Observations:", model.n_obs, "Groups:", model.n_groups
     )
     @printf(io, "  %-22s %12d\n", "Instruments:", model.n_instruments)
+    F = get(model.metadata, :first_stage_F, nothing)
+    F === nothing || @printf(
+        io,
+        "  %-22s %12.1f    %-15s %12.1f\n",
+        "Effective F:",
+        F,
+        "Critical value:",
+        model.metadata[:first_stage_critical]
+    )
     println(io, sep)
     print(io, "  ", rpad("Variable", col_width))
     @printf(io, " %12s %12s %10s %10s\n", "Estimate", "Std. Error", "z-value", "Pr(>|z|)")
@@ -101,7 +112,7 @@ function Base.show(io::IO, model::DynamicPanelResult)
         # Truncate long variable names if necessary
         name_display = names[i]
         if length(name_display) > col_width
-            name_display = name_display[1:(col_width - 3)] * "..."
+            name_display = first(name_display, col_width - 3) * "..."
         end
 
         # Print results
@@ -117,11 +128,20 @@ function Base.show(io::IO, model::DynamicPanelResult)
     # Sargan/Hansen Test Section
     if !isnan(model.j_stat)
         dof_j = model.n_instruments - length(names)
-        println(io, "  Sargan/Hansen test of overidentifying restrictions:")
+        println(
+            io,
+            "  $(_reports_sargan(model) ? "Sargan" : "Hansen") test of overidentifying restrictions:",
+        )
         @printf(io, "    chi2(%d) = %.4f (p = %.4f)\n", dof_j, model.j_stat, model.j_pval)
 
         # Interpretation Hint
-        println(io, "    (H0: $(_sargan_hint(model.j_pval)) at 5%)")
+        if isnan(model.j_pval)
+            println(io, "    (exactly identified: nothing to test)")
+        else
+            println(io, "    (H0: $(_sargan_hint(model.j_pval)) at 5%)")
+            model.n_instruments > model.n_groups &&
+                println(io, "    Not informative: more instruments than groups.")
+        end
     end
 
     # Diagnostics Hint

@@ -18,6 +18,7 @@ makedocs(;
         canonical="https://MichalS16.github.io/DynamicPanelModels.jl",
         edit_link="main",
         assets=String[],
+        size_threshold_warn=150 * 1024,  # the API page holds every docstring
     ),
     pages=[
         "Home" => "index.md",

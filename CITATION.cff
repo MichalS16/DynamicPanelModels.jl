@@ -6,8 +6,9 @@ authors:
   - name: "MichalS16"
 repository-code: "https://github.com/MichalS16/DynamicPanelModels.jl"
 license: MIT
-version: 0.4.0
-date-released: "2026-09-15"
+version: 0.5.0
+date-released: "2026-12-20"
+doi: 10.5281/zenodo.22849568
 keywords:
   - julia
   - econometrics

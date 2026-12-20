@@ -7,6 +7,12 @@ CurrentModule = DynamicPanelModels
 ```@index
 ```
 
+## Package
+
+```@docs
+DynamicPanelModels
+```
+
 ## Model Types
 
 ```@docs
@@ -47,6 +53,8 @@ dof
 dof_residual
 confint
 coeftable
+coefnames
+r2
 formula
 ```
 
@@ -61,4 +69,13 @@ check_proliferation
 jarque_bera_test
 diagnose
 diff_hansen_test
+robust_confint
+robust_test
+```
+
+## Internals
+
+```@autodocs
+Modules = [DynamicPanelModels]
+Public = false
 ```

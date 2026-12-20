@@ -3,9 +3,10 @@
 [![CI](https://github.com/MichalS16/DynamicPanelModels.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/MichalS16/DynamicPanelModels.jl/actions/workflows/CI.yml)
 [![codecov](https://codecov.io/gh/MichalS16/DynamicPanelModels.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/MichalS16/DynamicPanelModels.jl)
 [![Docs (dev)](https://img.shields.io/badge/docs-dev-blue.svg)](https://MichalS16.github.io/DynamicPanelModels.jl/dev/)
-[![Julia](https://img.shields.io/badge/Julia-1.12+-9558B2?logo=julia)](https://julialang.org)
+[![Julia](https://img.shields.io/badge/Julia-1.6+-9558B2?logo=julia)](https://julialang.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Aqua](https://raw.githubusercontent.com/JuliaTesting/Aqua.jl/master/badge.svg)](https://github.com/JuliaTesting/Aqua.jl)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22849568.svg)](https://doi.org/10.5281/zenodo.22849568)
 
 Panel data with a lagged dependent variable
 ($y_{it} = \alpha y_{i,t-1} + x_{it}'\beta + \eta_i + \varepsilon_{it}$)
@@ -43,6 +44,9 @@ equations (the latter with its own intercept, `_cons`, as in `xtabond2`),
 offering efficiency gains for persistent series. Anderson-Hsiao (1981) is
 provided as a simple IV baseline for comparison.
 
+Regressors can also be declared `predetermined` or `endogenous`, and are then
+instrumented by their own lags.
+
 Standard errors are one-step or two-step, cluster-robust, with the Windmeijer
 (2005) finite-sample correction available for the two-step case. Regressors
 declared via `exog` are used as their own ("IV-style") GMM instruments,
@@ -54,7 +58,7 @@ Arellano-Bond AR(1)/AR(2) tests for serial correlation, an instrument
 proliferation check, a Wald test for linear restrictions, a Jarque-Bera
 normality test, a pseudo-$R^2$, and a difference-in-Hansen (C) test for
 comparing nested instrument sets. Diagnostic plots (residuals, fitted vs.
-actual, Q-Q, and a combined dashboard) are available via RecipesBase.
+actual, histogram, Q-Q, and a combined dashboard) are available via RecipesBase.
 
 The package integrates with the wider ecosystem: any
 [Tables.jl](https://github.com/JuliaData/Tables.jl)-compatible input is
@@ -80,7 +84,7 @@ data (`examples/example.jl`, and `test/test_replication.jl` with a bundled
 copy), the package reproduces Table 4 of the paper to the published precision:
 two-step $n_{t-1} = 0.629$, $n_{t-2} = -0.065$, $w = -0.526$, $k = 0.278$,
 $ys = 0.592$, Hansen $J = 31.4$ (25 df); one-step $n_{t-1} = 0.686$ (0.145),
-Sargan 65.8. Coefficients, robust and Windmeijer-corrected standard errors,
+Sargan 65.8 (with `robust=false`). Coefficients, robust and Windmeijer-corrected standard errors,
 the J-statistics and the AR(1)/AR(2) statistics all match R's `plm::pgmm`,
 `plm::vcovHC` and `plm::mtest` to three or four decimals, and Anderson-Hsiao
 matches a hand-computed 2SLS to machine precision.
@@ -88,7 +92,7 @@ matches a hand-computed 2SLS to machine precision.
 ## Installation
 
 The package is registered in the Julia General registry and requires Julia
-1.12 or higher:
+1.6 or higher:
 
 ```julia
 using Pkg
@@ -128,16 +132,18 @@ guide for a full walkthrough.
 | Component | Description |
 | :--- | :--- |
 | `fit(Estimator, df; ...)` | Fits the specified GMM estimator to the provided panel data. Key arguments: `formula`, `id_col`, `time_col`, `exog`. |
-| `exog = ["x1", ...]` | Names of RHS regressors (as they appear in `formula`) that are strictly exogenous; each is additionally used as its own GMM instrument. Defaults to none — non-lagged regressors are otherwise only weakly identified through incidental correlation with the `y`-lag instruments. |
+| `exog = ["x1", ...]` | Names of RHS regressors (as in `formula`, or as printed: `"L.x1"`) that are strictly exogenous; each is additionally used as its own GMM instrument. Defaults to none; `fit` warns about regressors without instruments of their own (`exog`, `predetermined` or `endogenous`), because lags of `y` identify them only weakly. |
 | `time_effects = true` | Adds automatically-generated exogenous period dummies (one per period identified in the transformed sample) to absorb common time shocks. |
-| `DifferenceGMM(robust=true)` | Arellano-Bond (1991). Settings: `robust`, `steps`, `windmeijer`. |
-| `SystemGMM(robust=true)` | Blundell-Bond (1998), for persistent series ($\rho \approx 1$). Settings: `robust`, `steps`, `windmeijer`. |
+| `DifferenceGMM()` | Arellano-Bond (1991). Settings: `robust` (default `true`), `steps`, `windmeijer`. |
+| `SystemGMM()` | Blundell-Bond (1998), for persistent series ($\rho \approx 1$). Settings: `robust`, `steps`, `windmeijer`. |
 | `AndersonHsiao()` | Anderson-Hsiao (1981) IV baseline (no settings): one lagged level $y_{i,t-k-1}$ per `lag(y, k)` regressor. |
 | `diagnose(model)` | Runs Sargan, AR, and normality tests together. |
 | `sargan_test(model)` | Tests instrument validity (overidentifying restrictions). |
-| `ar_test(model, order)` | Arellano-Bond test for serial correlation of order 1, 2, …; cached after `diagnose`. |
+| `ar_test(model, order)` | Arellano-Bond test for serial correlation of order 1, 2, … |
 | `check_proliferation(model)` | Checks whether instrument count exceeds group count. |
+| `robust_confint(model, "L.y")` | Confidence set that stays valid with weak instruments and persistent series (Kleibergen or Stock-Wright). |
 | `wald_test(model, R, r)` | Wald test for linear restrictions $R\beta = r$. |
+| `robust_test(model, R, r)` | The same restrictions, tested at the correct level also with few individuals, many or weak instruments. |
 | `diff_hansen_test(restricted, unrestricted)` | Difference-in-Hansen test for a nested instrument subset (e.g. the same model with and without `exog`). |
 | `plot(model)` / `plot(model, :residuals)` / `:fitted` / `:qq` / `:histogram` | Diagnostic dashboard or individual plots. |
 | `coef`, `vcov`, `stderror`, `confint`, `residuals`, `fitted`, `nobs`, `ngroups`, `ninstruments` | Standard result accessors. |

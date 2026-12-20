@@ -48,7 +48,8 @@ using Distributions: Normal, quantile
         # Dashboard Layout Recipe
         recipes = RecipesBase.apply_recipe(Dict{Symbol,Any}(), model, Val(:dashboard))
         @test length(recipes) == 4
-        @test recipes[1].plotattributes[:title] == "GMM Diagnostics (N=5, T*=15)"
+        # getfield(x, 1): the attribute dict is named `d` before RecipesBase 0.6.
+        @test getfield(recipes[1], 1)[:plot_title] == "GMM Diagnostics (N=5, n=15)"
     end
 
     # Standardized Residuals Recipe
@@ -58,13 +59,11 @@ using Distributions: Normal, quantile
         @test length(recipes) == 3
 
         # Check standardized residuals
-        scatter_idx = findfirst(
-            s -> get(s.plotattributes, :seriestype, nothing) == :scatter, recipes
-        )
+        scatter_idx = findfirst(s -> get(getfield(s, 1), :seriestype, nothing) == :scatter, recipes)
         res_data = recipes[scatter_idx].args[1]
         @test isapprox(mean(res_data), 0.0, atol=1e-10)
         @test isapprox(std(res_data), 1.0, atol=1e-10)
-        @test recipes[scatter_idx].plotattributes[:title] == "Standardized Residuals"
+        @test getfield(recipes[scatter_idx], 1)[:title] == "Standardized Residuals"
     end
 
     # Residuals Recipe
@@ -74,9 +73,9 @@ using Distributions: Normal, quantile
         @test length(recipes) == 2
 
         # Find the identity line series
-        id_line_idx = findfirst(s -> get(s.plotattributes, :label, "") == "Identity", recipes)
-        @test recipes[id_line_idx].plotattributes[:seriestype] == :path
-        @test recipes[id_line_idx].plotattributes[:linestyle] == :dash
+        id_line_idx = findfirst(s -> get(getfield(s, 1), :label, "") == "Identity", recipes)
+        @test getfield(recipes[id_line_idx], 1)[:seriestype] == :path
+        @test getfield(recipes[id_line_idx], 1)[:linestyle] == :dash
     end
 
     # Histogram Recipe
@@ -86,11 +85,9 @@ using Distributions: Normal, quantile
         @test length(recipes) == 2
 
         # Find the histogram series
-        hist_idx = findfirst(
-            s -> get(s.plotattributes, :seriestype, nothing) == :histogram, recipes
-        )
-        @test recipes[hist_idx].plotattributes[:normalize] == true
-        @test recipes[hist_idx].plotattributes[:fillcolor] == :purple
+        hist_idx = findfirst(s -> get(getfield(s, 1), :seriestype, nothing) == :histogram, recipes)
+        @test getfield(recipes[hist_idx], 1)[:normalize] == true
+        @test getfield(recipes[hist_idx], 1)[:fillcolor] == :purple
     end
 
     # Q-Q Plot Recipe
@@ -100,11 +97,11 @@ using Distributions: Normal, quantile
         @test length(recipes) == 2
 
         # Find the Q-Q plot series
-        qq_idx = findfirst(s -> get(s.plotattributes, :title, "") == "Normal Q-Q Plot", recipes)
+        qq_idx = findfirst(s -> get(getfield(s, 1), :title, "") == "Normal Q-Q Plot", recipes)
         @test !isnothing(qq_idx)
 
         # Check that the points fall approximately on the y=x line
-        qq_scatter = recipes[findfirst(s -> s.plotattributes[:seriestype] == :scatter, recipes)]
+        qq_scatter = recipes[findfirst(s -> getfield(s, 1)[:seriestype] == :scatter, recipes)]
         @test isapprox(std(qq_scatter.args[2]), 1.0, atol=1e-10)
 
         # Regression guard: theoretical and sample quantiles must be the same

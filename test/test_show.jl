@@ -82,7 +82,7 @@ using Distributions
         @test occursin("...", output)
 
         # Check Sargan Test
-        @test occursin("Sargan/Hansen test", output)
+        @test occursin("Hansen test of overidentifying", output)
         @test occursin("chi2(8) = 5.0000", output)
         @test occursin("(p = 0.2000)", output)
         @test occursin("instruments are valid; not rejected", output)

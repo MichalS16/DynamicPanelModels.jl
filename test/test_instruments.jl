@@ -10,12 +10,13 @@ using DynamicPanelModels
     # Create mock differenced data structure
     valid_times = [1, 2, 3, 4]
     id_time_to_y = Dict(
-        1 => Dict(1=>10.0, 2=>20.0, 3=>30.0, 4=>40.0), 2 => Dict(1=>1.0, 2=>2.0, 3=>3.0, 4=>4.0)
+        1 => Dict(1 => 10.0, 2 => 20.0, 3 => 30.0, 4 => 40.0),
+        2 => Dict(1 => 1.0, 2 => 2.0, 3 => 3.0, 4 => 4.0),
     )
 
     # Differenced y values
     id_time_to_diff_y = Dict(
-        1 => Dict(2=>10.0, 3=>10.0, 4=>10.0), 2 => Dict(2=>1.0, 3=>1.0, 4=>1.0)
+        1 => Dict(2 => 10.0, 3 => 10.0, 4 => 10.0), 2 => Dict(2 => 1.0, 3 => 1.0, 4 => 1.0)
     )
 
     # Panel info for differenced observations
@@ -124,29 +125,23 @@ using DynamicPanelModels
 
     # Exogenous regressors appended as IV-style instruments
     @testset "Exogenous regressor instrumenting" begin
-        # X column 1 aligned with panel_info rows: differenced rows get nonzero
-        # values, level rows get different values, to check the block-diagonal
-        # (is_level-respecting) placement.
+        # X column 1 is aligned with the panel_info rows.
         X = reshape([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], 8, 1)
         diff_data_exog = merge(diff_data, (X=X, exog_idx=[1]))
 
         @testset "DifferenceGMM" begin
-            model = DifferenceGMM()
             Z_no = build_instruments(DifferenceGMM(), diff_data)
-            Z = build_instruments(model, diff_data_exog)
+            Z = build_instruments(DifferenceGMM(), diff_data_exog)
             @test size(Z, 2) == size(Z_no, 2) + 1
-            # Differenced rows (1:4) get their own X value in the new last column
-            @test Z[1:4, end] == X[1:4, 1]
-            # Level rows (5:8) get zero in the differenced-equation instrument block
-            @test all(Z[5:8, end] .== 0.0)
+            @test Z[:, end] == X[:, 1]
         end
 
         @testset "SystemGMM" begin
-            model = SystemGMM()
             Z_no = build_instruments(SystemGMM(), diff_data)
-            Z = build_instruments(model, diff_data_exog)
-            # One exog column appended to each of the two blocks (diff + level)
-            @test size(Z, 2) == size(Z_no, 2) + 2
+            Z = build_instruments(SystemGMM(), diff_data_exog)
+            # one column, shared by the differenced and the level rows
+            @test size(Z, 2) == size(Z_no, 2) + 1
+            @test Z[:, end] == X[:, 1]
         end
 
         @testset "AndersonHsiao" begin

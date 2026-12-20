@@ -83,6 +83,8 @@ using Random
         # Coefficient Table
         ct = coeftable(model)
         @test ct isa CoefTable
+        @test ct.cols[1] == coef(model)
+        @test ct.cols[3] ≈ coef(model) ./ stderror(model)
     end
 
     # Diagnostics Accessors
@@ -90,7 +92,7 @@ using Random
         # Test Sargan and AR tests
         sargan = sargan_test(model)
         @test sargan isa DynamicPanelTest
-        @test sargan.test_name == "Sargan J-Test"
+        @test sargan.test_name == "Hansen J-Test"  # a mock, not a one-step robust=false fit
         @test ar_test(model, 1).stat == 1.5
         @test ar_test(model, 2).stat == 0.4
 

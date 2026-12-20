@@ -7,7 +7,105 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.4.0] — 2026-09-15
+## [0.5.0] — 2026-12-20
+
+### Changed
+
+- Julia 1.6 is now supported. Older dependency versions are accepted:
+  DataFrames 0.20.1, Distributions 0.23.2, RecipesBase 0.4, Tables 1.0.
+- `steps` must be 1 or 2; other values used to run one-step with a wrongly scaled J statistic.
+- `SystemGMM` follows `xtabond2`: the level equation uses every complete row, the first-step
+  weight is `h(3)`, and one-step fits report Hansen's J. **Estimates change.**
+- `sargan_test` returns `NaN` when the model is exactly identified (it returned p = 1).
+- `SystemGMM` uses one instrument column per `exog` variable for both equations, as
+  `xtabond2` does. **Estimates change.**
+- `ar_test` after one-step `DifferenceGMM` with `robust=false` uses the homoskedastic
+  variance, matching Stata's `xtabond`. **These z statistics change.**
+- `diff_hansen_test` subtracted the J statistics the wrong way round, so it almost always
+  returned 0 with p = 1. **Re-run any earlier difference-in-Hansen test.**
+- `min_lag`/`max_lag` under `:fod` are numbered as in `xtabond2` (lag 2 is `y_{t-1}`);
+  explicit limits shift by one.
+- `DifferenceGMM()` and `SystemGMM()` now default to `robust=true`. `robust=false` warns where
+  its standard errors are too small (two-step fits, one-step `SystemGMM`). **Default standard
+  errors, J and AR statistics change;** `robust=false` gives the old ones.
+- `robust_confint`: confidence sets that stay valid with weak instruments (Kleibergen K-J test, or
+  the Stock-Wright S test with `method=:S`).
+- `DifferenceGMM` reports the Montiel Olea-Pflueger effective first-stage F and warns when it is
+  below its critical value.
+- `SystemGMM` warns when the dependent variable is very persistent.
+- One-step `DifferenceGMM` with `robust=true` reports Hansen's J instead of Sargan's, which
+  rejects valid instruments when errors are heteroskedastic. `robust=false` keeps Sargan.
+  **These J statistics change.**
+- Text periods of unequal length (`"2"`, `"10"`) are an error: they do not sort by time.
+- `AndersonHsiao` rejects `min_lag` above 2, which it used to ignore.
+- The summary no longer calls uncorrected two-step standard errors homoskedastic.
+- The summary says when the J test is not informative (more instruments than groups).
+- Missing values in the id or time column are an error.
+- A negative, zero or undefined (no residual degrees of freedom) estimated variance in
+  degenerate panels gives `NaN` standard errors or Wald statistics instead of an exception.
+- `YYYYMM` and `YYYYQ` integers and yearly to daily `Date`s no longer create phantom or
+  unnoticed periods (business-day data keeps the observed days).
+- A regressor listed in none of `exog`, `predetermined` and `endogenous` raises a warning: only
+  lags of the dependent variable identify it, so its estimate can be very imprecise.
+- `fit` is 2.2-3.4x faster than in 0.4.0 and allocates 34-58% less memory (simulated panels with
+  1000 to 20000 individuals and 8 to 20 periods).
+
+### Added
+
+- Every public function has an example (run by the tests) and, where apt, references.
+- The dashboard plot shows one title, and labels the row count `n`.
+- `ar_test` rejects `order < 1` and `confint` a `level` outside (0, 1).
+- `predetermined` and `endogenous` keywords: regressors instrumented by their own lags.
+- `robust_test`: tests `R β = r` at the correct level where `wald_test` rejects too often.
+- `coefnames` and `r2` are exported.
+- `ar_test(model, order)` computes the test; it used to need `diagnose` first.
+- `exog` also accepts terms as written in the formula, e.g. `"lag(x, 0:1)"`.
+
+### Fixed
+
+These change numeric output for panels with gaps and for System GMM AR tests.
+
+- `min_lag` above 2 now also moves the level-equation instruments of `SystemGMM` back, as in
+  `xtabond2`. Before, `min_lag=3` with MA(1) errors still used the invalid `Δy_{t-1}`.
+  **Those estimates change.**
+- Periods that are far apart are no longer treated as adjacent when no row between them is
+  usable. It affected the first-step weight and `ar_test`.
+- `time_effects=true` works when a period is missing for everyone, and keeps the period 2
+  effect in formulas without lags.
+- `SystemGMM` uses the level rows of groups with only two observations.
+- Coefficients that the instruments do not identify are an error. Nearly identical regressors
+  used to share the coefficient arbitrarily, with small standard errors.
+- A mistyped period (2701 for 2007) no longer exhausts the memory.
+- A period missing for everyone is a gap also when periods are `DateTime`s.
+- `diff_hansen_test` rejects models with different data or regressors, instrument sets that are
+  not nested, and a Sargan statistic compared with a Hansen one. It used to return a p-value.
+- `jarque_bera_test` and the `:histogram`/`:qq` plots after `SystemGMM` use only the
+  differenced-equation residuals; the level residuals contain the individual effect. **These
+  statistics change.**
+- `sargan_test` names the statistic it returns: `"Hansen J-Test"` unless it is Sargan's
+  (one-step, `robust=false`); `diagnose` and the summary print the same name.
+- `NaN` in the time column is an error; it used to count as a period.
+- The error about collinear regressors names the one to remove.
+- `SystemGMM` uses the level-equation instruments of `predetermined` variables in two-period panels.
+- An exactly identified model no longer prints that the overidentification test is rejected.
+- The current value of the dependent variable (`lag(y, 0)`, `log(y)`) is rejected as a regressor.
+- `@formula` with a transformed dependent variable no longer loses the weak-instrument and persistence warnings.
+- Interaction terms give a readable error, and too few groups for cluster-robust errors now warns.
+- Lags follow calendar time, not row position, so a gap no longer yields a wrong lagged value.
+- Regular time steps other than 1 (e.g. 2000, 2005, ...) work.
+- Arellano-Bond AR tests for `SystemGMM` use only the differenced-equation residuals.
+- Columns that allow `missing` are accepted; rows with missing or non-finite values are dropped.
+- `:fod` keeps the observations before a gap.
+- `wald_test` accepts integer and other real-valued matrices and vectors, counts only
+  independent restrictions and rejects contradictory ones.
+- `:fod` used the first-difference weighting matrix, and tested serial correlation on
+  orthogonal deviations. **All `:fod` results change.**
+- `SystemGMM` lost level instruments whenever a differenced row was unusable.
+- Results no longer depend on the units of the data.
+- With more instruments than groups the two-step estimator uses a generalized inverse
+  and warns.
+
+## [0.4.0] — 2026-09-19
 
 ### Fixed
 
@@ -232,7 +330,8 @@ recorded in the relevant docstrings (`_one_step_variance`, `ar_test`,
   docs, `.JuliaFormatter.toml`, `CHANGELOG.md`, `CONTRIBUTING.md`, and integration
   tests against a simulated panel with known parameters.
 
-[Unreleased]: https://github.com/MichalS16/DynamicPanelModels.jl/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/MichalS16/DynamicPanelModels.jl/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/MichalS16/DynamicPanelModels.jl/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/MichalS16/DynamicPanelModels.jl/compare/v0.3.3...v0.4.0
 [0.3.3]: https://github.com/MichalS16/DynamicPanelModels.jl/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/MichalS16/DynamicPanelModels.jl/compare/v0.3.1...v0.3.2

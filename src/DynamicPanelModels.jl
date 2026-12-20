@@ -18,6 +18,7 @@ See [`fit`](@ref), [`DifferenceGMM`](@ref), [`SystemGMM`](@ref), and
 module DynamicPanelModels
 
 # Dependencies
+using Dates: Dates, Date, DateTime, Day, Month, dayofmonth, dayofweek, lastdayofmonth, month, year
 using DataFrames
 using LinearAlgebra
 using SparseArrays
@@ -45,11 +46,12 @@ include("plot_recipes.jl")
 ## Exports
 # StatsAPI interface
 export coef, vcov, stderror, residuals, fitted, predict
-export nobs, dof, dof_residual, confint, coeftable, formula
+export nobs, dof, dof_residual, confint, coeftable, coefnames, r2, formula
 
 # Diagnostics and Tests
 export sargan_test, ar_test, wald_test, goodness_of_fit
-export check_proliferation, jarque_bera_test, diagnose, diff_hansen_test
+export check_proliferation,
+    jarque_bera_test, diagnose, diff_hansen_test, robust_confint, robust_test
 
 # Model types
 export DifferenceGMM, SystemGMM, AndersonHsiao

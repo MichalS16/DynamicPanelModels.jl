@@ -62,7 +62,7 @@ using SparseArrays
         # Run Sargan test
         sargan = sargan_test(model)
         @test sargan isa DynamicPanelTest
-        @test sargan.test_name == "Sargan J-Test"
+        @test sargan.test_name == "Hansen J-Test"  # a mock, not a one-step robust=false fit
         @test sargan.dof == 8
         @test sargan.stat == j_stat
         @test sargan.pvalue == j_pval
@@ -70,7 +70,7 @@ using SparseArrays
         # Just-identified (instruments == regressors): df <= 0 -> trivial pass
         sj = sargan_test(mock_result(; n_inst=2))
         @test sj.dof == 0
-        @test sj.pvalue == 1.0
+        @test isnan(sj.pvalue)
     end
 
     # Arellano-Bond AR Test
@@ -141,15 +141,14 @@ using SparseArrays
         @test isapprox(wald_false.stat, expected_stat)
         @test wald_false.pvalue < 0.01
 
-        # Near-singular restriction matrix: duplicate rows make R*V*R' exactly
-        # rank-deficient (cond == Inf > 1e12), which must trigger the numerical
-        # regularization branch rather than `inv` throwing a SingularException.
+        # A repeated restriction is counted once instead of making R*V*R' singular.
         R_singular = [1.0 0.0; 1.0 0.0]
         r_singular = [0.5, 0.5]
         wald_singular = wald_test(model, R_singular, r_singular)
         @test wald_singular isa DynamicPanelTest
         @test isfinite(wald_singular.stat)
-        @test isfinite(wald_singular.pvalue)
+        @test wald_singular.dof == 1
+        @test wald_singular.stat ≈ wald.stat atol = 1e-10
     end
 
     # Jarque-Bera Test
@@ -190,12 +189,12 @@ using SparseArrays
 
     # Difference-in-Hansen (C statistic) Test
     @testset "Difference-in-Hansen Test" begin
-        # Unrestricted model: same sample (n_obs), one extra instrument, lower J
-        dh = diff_hansen_test(model, mock_result(; n_inst=11, j=3.0))
+        # Unrestricted model: same sample (n_obs), one extra instrument, higher J
+        dh = diff_hansen_test(model, mock_result(; n_inst=11, j=j_stat + 3.0))
         @test dh isa DynamicPanelTest
         @test dh.test_name == "Difference-in-Hansen (C)"
         @test dh.dof == 1
-        @test isapprox(dh.stat, j_stat - 3.0)
+        @test isapprox(dh.stat, 3.0)
         @test 0.0 <= dh.pvalue <= 1.0
 
         # Not nested: unrestricted has fewer/equal instruments -> error
@@ -207,13 +206,11 @@ using SparseArrays
         )
 
         # Negative naive C is clipped to a non-rejection (C=0, p=1.0), not NaN
-        dh_neg = diff_hansen_test(model, mock_result(; n_inst=11, j=j_stat + 10.0))
+        dh_neg = diff_hansen_test(model, mock_result(; n_inst=11, j=0.0))
         @test dh_neg.stat == 0.0
         @test dh_neg.pvalue == 1.0
 
-        # df_u - df_r == 0 (extra instruments in `unrestricted` exactly offset by
-        # extra regressors, so it isn't more over-identified than `restricted`):
-        # trivial pass, not a Chisq(0) error.
+        # A model with other regressors tests something else -> error
         unrestricted_3reg = DynamicPanelResult(
             [0.5, -0.2, 0.1],
             Matrix(0.01 * I(3)),
@@ -232,9 +229,9 @@ using SparseArrays
             false,
             Dict{Symbol,Any}(:method => "Mock", :formula => "y ~ x"),
         )
-        dh_zero_df = diff_hansen_test(mock_result(; n_inst=11, j=3.0), unrestricted_3reg)
-        @test dh_zero_df.dof == 0
-        @test dh_zero_df.pvalue == 1.0
+        @test_throws ErrorException diff_hansen_test(
+            mock_result(; n_inst=11, j=3.0), unrestricted_3reg
+        )
     end
 
     # Diagnose Wrapper

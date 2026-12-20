@@ -49,9 +49,11 @@ end
         @test ninstruments(m) == 41
         @test isapprox(coef(m)[1], 0.6862; atol=1e-4)      # paper 0.686; plm 0.6862
         @test isapprox(stderror(m)[1], 0.1446; atol=1e-4)  # paper (0.145); plm 0.1446
-        s = sargan_test(m)
+        # Sargan assumes homoskedastic errors, so it goes with robust=false
+        s = sargan_test(fitab(DifferenceGMM(; robust=false, steps=1)))
         @test s.dof == 25
         @test isapprox(s.stat, 65.82; atol=0.05)           # paper 65.8
+        @test isapprox(sargan_test(m).stat, 31.38; atol=0.02)  # Hansen, as in column (a2)
         id, t = panel_ids(m)
         @test isapprox(ar_test(m, 1, id, t).stat, -3.600; atol=2e-3)  # plm mtest(1)
         @test isapprox(ar_test(m, 2, id, t).stat, -0.516; atol=2e-3)  # plm mtest(2)

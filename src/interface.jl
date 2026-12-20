@@ -12,6 +12,11 @@ Return the estimated coefficients of a dynamic panel GMM model.
 
 # Returns
 - `Vector{Float64}`: Coefficient estimates for each regressor.
+
+# Example
+```julia
+coef(m)
+```
 """
 StatsAPI.coef(model::DynamicPanelResult) = model.coef
 
@@ -26,6 +31,11 @@ from a dynamic panel GMM model.
 
 # Returns
 - `AbstractMatrix{T}`: Variance–covariance matrix of the estimated coefficients.
+
+# Example
+```julia
+vcov(m)
+```
 """
 StatsAPI.vcov(model::DynamicPanelResult) = model.vcov
 
@@ -39,6 +49,11 @@ Return the residuals of a dynamic panel GMM model.
 
 # Returns
 - `Vector{Float64}`: Residuals for each observation after model transformation.
+
+# Example
+```julia
+residuals(m)
+```
 """
 StatsAPI.residuals(model::DynamicPanelResult) = model.residuals
 
@@ -52,13 +67,20 @@ Return the fitted values from a dynamic panel GMM model.
 
 # Returns
 - `Vector{Float64}`: Predicted values for each observation.
+
+# Example
+```julia
+fitted(m)
+```
 """
 StatsAPI.fitted(model::DynamicPanelResult) = model.fitted
 
 """
     StatsAPI.nobs(model::DynamicPanelResult)
 
-Return the total number of observations in a dynamic panel GMM model.
+Return the number of rows used in estimation. For `SystemGMM` this counts the differenced and
+the level rows; `xtabond2` reports only the level rows.
+
 Use `ngroups(model)` for the number of groups.
 
 # Arguments
@@ -66,6 +88,11 @@ Use `ngroups(model)` for the number of groups.
 
 # Returns
 - `Int`: Number of observations.
+
+# Example
+```julia
+nobs(m)
+```
 """
 StatsAPI.nobs(model::DynamicPanelResult) = model.n_obs
 
@@ -79,6 +106,11 @@ Return the names of estimated coefficients for a dynamic panel GMM model.
 
 # Returns
 - `Vector{String}`: Names of the estimated coefficients.
+
+# Example
+```julia
+coefnames(m)
+```
 """
 StatsAPI.coefnames(model::DynamicPanelResult) = model.coef_names
 
@@ -92,6 +124,11 @@ Return the predicted values from a dynamic panel GMM model.
 
 # Returns
 - `Vector{<:Real}`: Predicted (fitted) values for each observation.
+
+# Example
+```julia
+predict(m)
+```
 """
 StatsAPI.predict(model::DynamicPanelResult) = model.fitted
 
@@ -107,9 +144,18 @@ Windmeijer-corrected depends on how the model was fit; see [`is_robust`](@ref) a
 - `model::DynamicPanelResult`: Model result containing `vcov`.
 
 # Returns
-- `Vector{Float64}`: Standard errors.
+- `Vector{Float64}`: Standard errors. `NaN` where the estimated variance is negative, which can
+  happen with far more instruments than groups.
+
+# Example
+```julia
+stderror(m)
+```
+
+# References
+- Windmeijer, F. (2005). A finite sample correction for the variance of linear efficient two-step GMM estimators. *Journal of Econometrics*, 126(1), 25-51.
 """
-StatsAPI.stderror(model::DynamicPanelResult) = sqrt.(diag(vcov(model)))
+StatsAPI.stderror(model::DynamicPanelResult) = [v < 0 ? NaN : sqrt(v) for v in diag(vcov(model))]
 
 """
     StatsAPI.dof(model::DynamicPanelResult)
@@ -121,6 +167,11 @@ Return the degrees of freedom of a dynamic panel GMM model.
 
 # Returns
 - `Int`: Number of estimated coefficients.
+
+# Example
+```julia
+dof(m)
+```
 """
 StatsAPI.dof(model::DynamicPanelResult) = length(model.coef)
 
@@ -134,6 +185,11 @@ Return the residual degrees of freedom of a dynamic panel GMM model.
 
 # Returns
 - `Int`: Residual degrees of freedom (`n_obs - n_coef`).
+
+# Example
+```julia
+dof_residual(m)
+```
 """
 StatsAPI.dof_residual(model::DynamicPanelResult) = model.n_obs - length(model.coef)
 
@@ -150,6 +206,11 @@ defines and exports its own top-level `formula` function instead.
 
 # Returns
 - `Any`: The stored formula from `metadata[:formula]`, or `"N/A"` if not available.
+
+# Example
+```julia
+formula(m)
+```
 """
 formula(model::DynamicPanelResult) = get(model.metadata, :formula, "N/A")
 
@@ -164,6 +225,11 @@ correlation between observed and fitted values.
 
 # Returns
 - `Float64`: Pseudo R², or `NaN` if `fitted` is empty.
+
+# Example
+```julia
+r2(m)
+```
 """
 function StatsAPI.r2(model::DynamicPanelResult)
     # Return NaN if fitted values are empty
@@ -183,8 +249,14 @@ Compute two-sided confidence intervals for coefficients of a dynamic panel GMM m
 
 # Returns
 - `Matrix{Float64}`: Two-column matrix with lower and upper bounds of the confidence intervals.
+
+# Example
+```julia
+confint(m; level=0.9)
+```
 """
 function StatsAPI.confint(model::DynamicPanelResult; level::Real=0.95)
+    0 < level < 1 || throw(ArgumentError("`level` must be between 0 and 1, got $level."))
     # Calculate standard errors and z critical value
     se = stderror(model)
     z = quantile(Normal(), 1.0 - (1.0 - level) / 2.0)
@@ -206,6 +278,11 @@ Summarize the coefficients of a dynamic panel GMM model.
 # Returns
 - `StatsBase.CoefTable`: Table with columns `Estimate`, `Std. Error`, `z value`,
   `Pr(>|z|)`, `Lower`, `Upper`, including significance stars for p-values.
+
+# Example
+```julia
+coeftable(m)
+```
 """
 function StatsAPI.coeftable(model::DynamicPanelResult; level::Real=0.95)
     # Coefficients and z scores
@@ -214,7 +291,7 @@ function StatsAPI.coeftable(model::DynamicPanelResult; level::Real=0.95)
     z_score = b ./ se
 
     # P-values and confidence intervals
-    p_values = 2.0 .* (1.0 .- cdf.(Normal(), abs.(z_score)))
+    p_values = 2.0 .* ccdf.(Normal(), abs.(z_score))
     ci = confint(model; level=level)
 
     return CoefTable(
@@ -247,11 +324,15 @@ and time identifier `time_col`, then the model is estimated via `estimate`.
 - `time_col`: Column identifying time periods.
 - `exog`: Names of right-hand-side regressors that are strictly exogenous; these are
   additionally used as their own ("IV-style") GMM instruments. See [`get_diff_data`](@ref).
+- `predetermined`, `endogenous`: Right-hand-side variables instrumented by their own
+  lags (from `x_{t-1}` and `x_{t-2}` respectively). See [`get_diff_data`](@ref).
 - `time_effects`: If `true`, include period dummies (exogenous). See [`get_diff_data`](@ref).
 - `transform`: `:fd` (first differences, default) or `:fod` (forward orthogonal
   deviations, Arellano-Bover; DifferenceGMM only). See [`get_diff_data`](@ref).
 - `kwargs...`: Additional keyword arguments passed to `estimate` — including `steps`,
   `robust`, `collapse`, `max_lags`, `min_lag`, `max_lag`, and `drop_collinear`.
+  `min_lag`/`max_lag` follow `xtabond2` numbering: under `transform=:fod`,
+  `min_lag=2` starts at `y_{t-1}`.
 
 # Examples
 ```julia
@@ -268,6 +349,8 @@ function StatsAPI.fit(
     exog::AbstractVector{<:AbstractString}=String[],
     time_effects::Bool=false,
     transform::Symbol=:fd,
+    predetermined::AbstractVector{<:AbstractString}=String[],
+    endogenous::AbstractVector{<:AbstractString}=String[],
     kwargs...,
 )
     # Prepare differenced data (accepts any Tables.jl source and a string or @formula)
@@ -280,6 +363,8 @@ function StatsAPI.fit(
         exog=exog,
         time_effects=time_effects,
         transform=transform,
+        predetermined=predetermined,
+        endogenous=endogenous,
     )
 
     return estimate(model_spec, diff_data; kwargs...)
@@ -295,6 +380,11 @@ Return the number of unique cross-sectional groups in a dynamic panel GMM model.
 
 # Returns
 - `Int`: Number of groups in the model.
+
+# Example
+```julia
+ngroups(m)
+```
 """
 ngroups(model::DynamicPanelResult) = model.n_groups
 
@@ -308,6 +398,11 @@ Return the number of instruments used in a dynamic panel GMM model.
 
 # Returns
 - `Int`: Number of instruments used in the estimation.
+
+# Example
+```julia
+ninstruments(m)
+```
 """
 ninstruments(model::DynamicPanelResult) = model.n_instruments
 
@@ -324,6 +419,11 @@ correction (see [`is_windmeijer`](@ref)) was additionally applied.
 
 # Returns
 - `Bool`: `true` if robust standard errors were used, `false` for homoskedastic/naive SEs.
+
+# Example
+```julia
+is_robust(m)
+```
 """
 is_robust(model::DynamicPanelResult) = model.robust
 
@@ -338,33 +438,37 @@ reported standard errors (only possible for two-step robust estimation).
 
 # Returns
 - `Bool`: `true` if Windmeijer-corrected standard errors were applied, `false` otherwise.
+
+# Example
+```julia
+is_windmeijer(m)
+```
 """
 is_windmeijer(model::DynamicPanelResult) = model.windmeijer
 
 """
     ar_test(model::DynamicPanelResult, order::Int)
 
-Retrieve a previously computed Arellano–Bond autocorrelation test of the given
-order for a dynamic panel GMM model. AR tests are cached in `model.metadata[:ar_tests]`
-the first time `diagnose(model; id, time)` or `ar_test(model, order, id, time)` is run.
+Arellano–Bond test for serial correlation of the given order, with the individuals and periods
+of the fitted model. Results are cached in `model.metadata[:ar_tests]`.
 
 # Arguments
 - `model::DynamicPanelResult`: Model result containing AR test information.
 - `order::Int`: Autocorrelation order to test (e.g., 1 for AR(1), 2 for AR(2)).
 
 # Returns
-- `DynamicPanelTest`: The cached AR(`order`) test result.
+- `DynamicPanelTest`: The AR(`order`) test result.
 
-# Errors
-Throws an error if the AR test for `order` has not yet been computed for this model.
+# Example
+```julia
+ar_test(m, 2)  # H0: no second-order serial correlation
+```
 """
 function ar_test(model::DynamicPanelResult, order::Int)
     ar_tests = get(model.metadata, :ar_tests, Dict{Int,DynamicPanelTest}())
-    if !haskey(ar_tests, order)
-        error(
-            "AR($order) test not yet computed. Run diagnose(model; id, time) or " *
-            "ar_test(model, $order, id, time) first.",
-        )
-    end
-    return ar_tests[order]
+    haskey(ar_tests, order) && return ar_tests[order]
+    info = get(model.metadata, :panel_info, nothing)
+    info === nothing &&
+        error("The model has no panel information; use ar_test(model, $order, id, time).")
+    return ar_test(model, order, [r.id for r in info], [r.time for r in info])
 end

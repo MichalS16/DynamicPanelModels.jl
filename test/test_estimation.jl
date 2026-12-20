@@ -8,20 +8,14 @@ using DataFrames
 using DynamicPanelModels
 
 @testset "Estimation" begin
-    @testset "posdef_fix" begin
-        # Already positive definite: returned unchanged
-        A_pd = [2.0 0.0; 0.0 2.0]
-        @test DynamicPanelModels.posdef_fix(A_pd) == A_pd
-
-        # Mildly negative eigenvalue (floating-point-noise scale): shifted
-        # just enough to become positive definite.
-        A_mild = [1e-13 0.0; 0.0 1.0]
-        fixed_mild = DynamicPanelModels.posdef_fix(A_mild)
-        @test isposdef(Symmetric(fixed_mild))
-
-        # Severely rank-deficient input: still fixed to positive definite.
-        A_bad = [-1.0 0.0; 0.0 1.0]
-        @test isposdef(Symmetric(DynamicPanelModels.posdef_fix(A_bad)))
+    @testset "_sym_inv" begin
+        A = [2.0 0.5; 0.5 1.0]
+        @test DynamicPanelModels._sym_inv(A) ≈ inv(A)
+        S = [1.0e-8 0.0; 0.0 1.0e6]   # units must not matter
+        @test DynamicPanelModels._sym_inv(S * A * S) ≈ inv(S) * inv(A) * inv(S)
+        singular = [1.0 1.0; 1.0 1.0]
+        G = DynamicPanelModels._sym_inv(singular)
+        @test singular * G * singular ≈ singular
     end
 
     @testset "_lag_vector shared idx_map matches the rebuilt-per-call form" begin
@@ -42,10 +36,11 @@ using DynamicPanelModels
 
     # Instrument Mapping
     id_time_to_y = Dict(
-        1 => Dict(1=>10.0, 2=>20.0, 3=>30.0, 4=>40.0), 2 => Dict(1=>1.0, 2=>2.0, 3=>3.0, 4=>4.0)
+        1 => Dict(1 => 10.0, 2 => 20.0, 3 => 30.0, 4 => 40.0),
+        2 => Dict(1 => 1.0, 2 => 2.0, 3 => 3.0, 4 => 4.0),
     )
     id_time_to_diff_y = Dict(
-        1 => Dict(2=>10.0, 3=>10.0, 4=>10.0), 2 => Dict(2=>1.0, 3=>1.0, 4=>1.0)
+        1 => Dict(2 => 10.0, 3 => 10.0, 4 => 10.0), 2 => Dict(2 => 1.0, 3 => 1.0, 4 => 1.0)
     )
 
     # Panel Info
@@ -100,7 +95,7 @@ using DynamicPanelModels
         Z_h = DynamicPanelModels._drop_collinear_columns(
             build_instruments(DifferenceGMM(), diff_data)
         )
-        A_h = DynamicPanelModels._ab_h_weight_matrix(Z_h, diff_data.panel_info)
+        A_h = DynamicPanelModels._h_weight_matrix(Z_h, diff_data.panel_info)
         e1 = y - X_mat * result.coef
         n_obs_h, n_reg_h = size(X_mat)
         σ2_h = dot(e1, e1) / (2 * (n_obs_h - n_reg_h))
@@ -129,12 +124,12 @@ using DynamicPanelModels
         ZtX_check = Z' * X_mat
         Zty_check = Z' * y
         W1_check = DynamicPanelModels.initial_weight_matrix(model, Z, diff_data)
-        bread1_check = inv(DynamicPanelModels.posdef_fix(ZtX_check' * W1_check * ZtX_check))
+        bread1_check = DynamicPanelModels._sym_inv(ZtX_check' * W1_check * ZtX_check)
         β1_check = bread1_check * (ZtX_check' * W1_check * Zty_check)
         res1_check = y - X_mat * β1_check
         Ω_check = DynamicPanelModels.calculate_clustered_weight_matrix(Z, res1_check, panel_info, 2)
-        W2_check = inv(DynamicPanelModels.posdef_fix(Ω_check))
-        bread2_check = inv(DynamicPanelModels.posdef_fix(ZtX_check' * W2_check * ZtX_check))
+        W2_check = DynamicPanelModels._sym_inv(Ω_check)
+        bread2_check = DynamicPanelModels._sym_inv(ZtX_check' * W2_check * ZtX_check)
         β2_check = bread2_check * (ZtX_check' * W2_check * Zty_check)
         V1r_check =
             bread1_check * (ZtX_check' * W1_check * Ω_check * W1_check * ZtX_check) * bread1_check
@@ -225,7 +220,7 @@ using DynamicPanelModels
         # calendar-adjacent off-diagonals -> row/col sums are 2-1=1 (edges) or
         # 2-1-1=0 (middle); total over the 3x3 all-ones contraction is
         # sum(H_i) = 3*2 + 4*(-1) = 2 per individual, summed over both.
-        H = DynamicPanelModels._ab_h_weight_matrix(Z, panel_info_h)
+        H = DynamicPanelModels._h_weight_matrix(Z, panel_info_h)
         @test H[1, 1] ≈ 4.0  # 2 individuals * (sum of one 3x3 H_i = 2)
 
         # Gaps in an unbalanced panel must not get an off-diagonal -1: individual
@@ -237,7 +232,7 @@ using DynamicPanelModels
             (id=2, time=4, is_level=false),
         ]
         Z_gap = sparse(ones(4, 1))
-        H_gap = DynamicPanelModels._ab_h_weight_matrix(Z_gap, panel_info_gap)
+        H_gap = DynamicPanelModels._h_weight_matrix(Z_gap, panel_info_gap)
         # individual 1 (adjacent 2,3): sum(H_1) = 2*2 - 2*1 = 2
         # individual 2 (gap, not adjacent): sum(H_2) = 2*2 + 0 = 4
         @test H_gap[1, 1] ≈ 6.0
@@ -248,7 +243,7 @@ using DynamicPanelModels
         diff_data_h = merge(diff_data, (panel_info=panel_info_h, n_groups=2))
         W_ab = DynamicPanelModels.initial_weight_matrix(DifferenceGMM(), Z, diff_data_h)
         @test W_ab ≈ inv(H)
-        W_plain = DynamicPanelModels.initial_weight_matrix(SystemGMM(), Z, diff_data_h)
+        W_plain = DynamicPanelModels.initial_weight_matrix(AndersonHsiao(), Z, diff_data_h)
         @test W_plain ≈ inv(Matrix(Z' * Z))
     end
 
@@ -291,7 +286,7 @@ using DynamicPanelModels
         ZtX = Z' * X_mat
         bread = inv(ZtX' * W1 * ZtX)
         β_check = bread * (ZtX' * W1 * (Z' * y))
-        @test β_check ≈ result.coef atol=1e-8
+        @test β_check ≈ result.coef atol = 1e-8
     end
 
     # System GMM Mechanics

@@ -31,5 +31,8 @@ Random.seed!(123)
         include("test_types.jl")
         include("test_integration.jl")
         include("test_replication.jl")
+        include("test_regressions.jl")
+        include("test_fuzz.jl")
+        include("test_reference.jl")
     end
 end

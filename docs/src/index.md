@@ -41,9 +41,9 @@ trustworthy on its own.
 - **Correct inference**: one-step/two-step GMM, cluster-robust and
   Windmeijer-corrected standard errors — not just plug-in asymptotic SEs.
 - **Diagnostics built in**: Sargan/Hansen J-test, AR(1)/AR(2) serial
-  correlation tests, instrument-proliferation check, Wald test, and a
-  difference-in-Hansen test for nested instrument sets, all via
-  [`diagnose`](@ref).
+  correlation tests and an instrument-proliferation check, run together by
+  [`diagnose`](@ref); Wald and weak-instrument-robust tests of linear
+  restrictions; a difference-in-Hansen test for nested instrument sets.
 - **Practical controls**: instrument collapsing and `min_lag`/`max_lag`
   limits (`xtabond2`-style) for large-`T` panels where the instrument count
   can otherwise explode; forward orthogonal deviations for unbalanced panels.

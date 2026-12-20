@@ -561,7 +561,7 @@ end
         sargan = sargan_test(m)
         @test sargan.stat > 0.2 * sargan.dof
 
-        # Same guard for the (Z'Z)^-1 one-step estimators: e'Z(Z'Z)^-1Z'e alone
+        # Same guard for System GMM: e'Z(Z'Z)^-1Z'e alone
         # (no σ̂² division) is ~σ̂² × too small (was ≈1.2 for 38 df on EmplUK).
         m_sys = fit(
             SystemGMM(; robust=true, steps=1),
@@ -573,11 +573,15 @@ end
         )
         sargan_sys = sargan_test(m_sys)
         @test sargan_sys.stat > 0.2 * sargan_sys.dof
-        # and an independent formula check of the scale actually applied
-        Zs = Matrix(m_sys.Z)
-        es = m_sys.residuals
-        qs = dot(Zs' * es, (Zs' * Zs) \ (Zs' * es))
-        σ2s = dot(es, es) / (m_sys.n_obs - length(coef(m_sys)))
-        @test isapprox(sargan_sys.stat, qs / σ2s; rtol=1e-6)
+        # one-step System GMM reports the two-step Hansen J (Sargan is invalid there)
+        m_sys2 = fit(
+            SystemGMM(; robust=true, steps=2),
+            sargan_df;
+            formula="y ~ lag(y) + x",
+            id_col=:id,
+            time_col=:t,
+            exog=["x"],
+        )
+        @test sargan_sys.stat ≈ m_sys2.j_stat
     end
 end

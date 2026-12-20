@@ -43,7 +43,7 @@ Generate a 4-panel diagnostic dashboard for a `DynamicPanelResult`.
 """
 @recipe function f(model::DynamicPanelResult, ::Val{:dashboard})
     # Dashboard layout
-    title := "GMM Diagnostics (N=$(model.n_groups), T*=$(model.n_obs))"
+    plot_title := "GMM Diagnostics (N=$(model.n_groups), n=$(model.n_obs))"
     layout := (2, 2)
     size := (900, 700)
     legend := false
@@ -170,8 +170,9 @@ end
 """
     plot_recipe(model::DynamicPanelResult, ::Val{:histogram})
 
-Generate a normalized histogram of standardized residuals from a `DynamicPanelResult` 
-with an overlaid standard normal curve to assess residual distribution.
+Generate a normalized histogram of standardized residuals from a `DynamicPanelResult`
+with an overlaid standard normal curve to assess residual distribution. For `SystemGMM` only the
+differenced equation's residuals are used, as in [`jarque_bera_test`](@ref).
 
 # Arguments
 - `model::DynamicPanelResult`: Estimation results containing residuals.
@@ -181,7 +182,7 @@ with an overlaid standard normal curve to assess residual distribution.
 """
 @recipe function f(model::DynamicPanelResult, ::Val{:histogram})
     # Data Preparation
-    resid = filter(isfinite, model.residuals)
+    resid = filter(isfinite, _diff_residuals(model))
     isempty(resid) && error("No finite residuals to plot (all NaN/Inf).")
     std_resid = _safe_zscore(resid)
 
@@ -217,7 +218,7 @@ end
     plot_recipe(model::DynamicPanelResult, ::Val{:qq})
 
 Generate a Q–Q plot of standardized residuals from a `DynamicPanelResult`
-to assess normality.
+to assess normality. For `SystemGMM` only the differenced equation's residuals are used.
 
 # Arguments
 - `model::DynamicPanelResult`: Estimation results containing residuals.
@@ -227,7 +228,7 @@ to assess normality.
 """
 @recipe function f(model::DynamicPanelResult, ::Val{:qq})
     # Q-Q Plot
-    raw_resid = filter(isfinite, collect(skipmissing(model.residuals)))
+    raw_resid = filter(isfinite, _diff_residuals(model))
     n = length(raw_resid)
     n == 0 && error("No finite residuals to plot (all NaN/Inf).")
 
